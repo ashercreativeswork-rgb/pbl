@@ -291,6 +291,11 @@ def update_status(delivery_id: int):
             400,
         )
 
+    if target == "fulfilled":
+        return jsonify({"error": "Confirm deliveries with the litres handed over "
+                                 "(POST /api/deliveries/<id>/confirm).",
+                        "field": "status"}), 400
+
     current = row["status"]
     expected_next = ALLOWED_TRANSITIONS.get(current)
     if target != expected_next:
@@ -453,6 +458,12 @@ def confirm_delivery(delivery_id: int):
             400,
         )
 
+    from app.routes_proof import ProofError, build_proof, save_proof
+    try:
+        proof = build_proof(payload, row["dest_lat"], row["dest_lng"])
+    except ProofError as exc:
+        return jsonify({"error": str(exc), "field": exc.field}), 400
+
     db.execute(
         """
         UPDATE deliveries
@@ -466,19 +477,29 @@ def confirm_delivery(delivery_id: int):
         (actual_volume_l, confirmed_by, user_id, delivery_id),
     )
 
+    save_proof(db, delivery_id, proof)
     _finalize_delivery_side_effects(db, row)
+    where = (f"on site ({proof['distance_m']:,.0f} m from the pin)" if proof["within_geofence"]
+             else f"OFF SITE: {proof['override_reason']}"
+             + (f" ({proof['distance_m']:,.0f} m away)" if proof["distance_m"] is not None else ""))
     _record_audit(
         db,
         row["request_id"],
         delivery_id,
         "fulfilled",
-        f"Delivery #{delivery_id} fulfilled: {actual_volume_l:,} L confirmed by {confirmed_by}.",
+        f"Delivery #{delivery_id} fulfilled: {actual_volume_l:,} L confirmed by {confirmed_by}, "
+        f"{where}{', photo taken' if proof['photo'] else ''}.",
     )
     db.commit()
     sync_request(db, row["request_id"])
+    if not proof["within_geofence"]:
+        notify.notify_admins(
+            db, f"Delivery #{delivery_id} was confirmed away from the drop point: "
+                f"{proof['override_reason']}")
     notify.notify_request_owner(
         db, row["request_id"],
-        f"{actual_volume_l:,} L delivered and confirmed by {confirmed_by}.")
+        f"{actual_volume_l:,} L delivered and confirmed by {confirmed_by}. "
+        "Open AquaPriority to confirm you received it.")
 
     updated = _fetch_delivery(db, delivery_id)
     return jsonify({"delivery": _serialize_delivery(updated)}), 200

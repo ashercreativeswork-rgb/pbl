@@ -381,7 +381,8 @@
                    Delivered <strong>${formatNumber(d.actual_volume_l)} L</strong> ·
                    Confirmed by <strong>${escapeHtml(d.confirmed_by)}</strong>
                    ${d.delivered_at ? ` at ${AquaMaps.when(d.delivered_at)}` : ""}
-                 </div>`
+                 </div>
+                 <div class="proof-box" id="proof-${escapeHtml(d.id)}"></div>`
               : "";
 
             return `
@@ -461,6 +462,75 @@
     startTracking(req.id);
   }
 
+  // ---------- Proof of delivery: what the driver recorded, and your answer ----------
+  function renderProof(d) {
+    const box = $(`proof-${d.id}`);
+    if (!box || d.status !== "fulfilled") return;
+    const p = d.proof || {};
+    const where = p.on_site
+      ? `<span class="badge badge-green">Confirmed at your drop point</span>`
+      : p.override_reason
+      ? `<span class="badge badge-amber">Confirmed away from your pin: ${escapeHtml(p.override_reason)}</span>`
+      : "";
+    const photo = p.has_photo
+      ? `<a href="/api/deliveries/${d.id}/proof/photo" target="_blank" rel="noopener">
+           <img class="pod-preview" src="/api/deliveries/${d.id}/proof/photo" alt="Driver's photo of the handover" loading="lazy"></a>`
+      : "";
+    let answer;
+    if (p.resident_response === "confirmed") {
+      answer = `<p class="small mb-0"><strong>You confirmed you received it.</strong> Thank you.</p>`;
+    } else if (p.resident_response === "disputed") {
+      answer = `<p class="small mb-0"><strong>You reported a problem:</strong> ${escapeHtml(p.resident_note || "")}. The city office has been told.</p>`;
+    } else {
+      answer = `
+        <p class="small" style="margin:var(--space-2) 0;">Did you get ${formatNumber(d.actual_volume_l)} L?</p>
+        <div class="row" style="gap:var(--space-2);">
+          <button type="button" class="btn btn-primary btn-sm" data-receipt="confirmed" data-id="${d.id}">Yes, I received it</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-receipt="disputed" data-id="${d.id}">Something's wrong</button>
+        </div>
+        <div class="dispute-form hidden" id="dispute-${d.id}" style="margin-top:var(--space-2);">
+          <label class="small" for="dispute-note-${d.id}">What went wrong?</label>
+          <input class="input" id="dispute-note-${d.id}" maxlength="300" placeholder="e.g. Only half the water came">
+          <button type="button" class="btn btn-secondary btn-sm" data-receipt="send-dispute" data-id="${d.id}" style="margin-top:var(--space-2);">Report problem</button>
+          <div class="field-error" id="dispute-err-${d.id}"></div>
+        </div>`;
+    }
+    const html = `<div class="row" style="gap:var(--space-2);margin-top:var(--space-2);">${where}</div>${photo}${answer}`;
+    if (box.dataset.rendered === html) return;   // keep focus/typing across refreshes
+    box.dataset.rendered = html;
+    box.innerHTML = html;
+    box.querySelectorAll("[data-receipt]").forEach((btn) => btn.addEventListener("click", () => onReceipt(btn)));
+  }
+
+  async function onReceipt(btn) {
+    const id = btn.dataset.id;
+    const kind = btn.dataset.receipt;
+    if (kind === "disputed") {
+      $(`dispute-${id}`).classList.remove("hidden");
+      $(`dispute-note-${id}`).focus();
+      return;
+    }
+    const body = kind === "confirmed" ? { response: "confirmed" }
+      : { response: "disputed", note: $(`dispute-note-${id}`).value.trim() };
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/deliveries/${id}/receipt`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = $(`dispute-err-${id}`);
+        if (err && kind !== "confirmed") err.textContent = data.error || "Couldn't send that.";
+        else alert(data.error || "Couldn't send that.");
+        return;
+      }
+      if (selectedRequestId) refreshTracking(selectedRequestId, false);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   // ---------- Live tracking map ----------
   let trackTimer = null;
   let trackMap = null;
@@ -524,6 +594,7 @@
       }
     });
     $("track-status").innerHTML = statusHtml || '<span class="muted small">No tanker on the way yet.</span>';
+    (data.deliveries || []).forEach((d) => renderProof(d));
     if (firstLoad) AquaMaps.fit(trackMap, fitList);
     const active = ["allocated", "partial", "dispatched", "en_route", "prioritized", "requested"].includes(data.status);
     if (!active || !el.isConnected) stopTracking();

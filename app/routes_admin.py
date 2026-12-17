@@ -187,6 +187,14 @@ def _delivery_dict(row):
         "trip_id": row["trip_id"],
         "stop_seq": row["stop_seq"],
         "trip_size": row["trip_size"] if "trip_size" in row.keys() else None,
+        "proof": ({
+            "on_site": bool(row["within_geofence"]),
+            "distance_m": row["proof_distance_m"],
+            "override_reason": row["override_reason"],
+            "has_photo": bool(row["has_photo"]),
+            "resident_response": row["resident_response"],
+            "resident_note": row["resident_note"],
+        } if "proof_id" in row.keys() and row["proof_id"] is not None else None),
     }
 
 
@@ -257,10 +265,14 @@ def _fetch_deliveries(status=None):
            "l.name AS locality, COALESCE(r.lat, l.lat) AS dest_lat, "
            "COALESCE(r.lng, l.lng) AS dest_lng, "
            "(SELECT COUNT(*) FROM deliveries x WHERE x.trip_id = d.trip_id "
-           " AND x.status != 'cancelled') AS trip_size "
+           " AND x.status != 'cancelled') AS trip_size, "
+           "p.id AS proof_id, p.within_geofence, p.distance_m AS proof_distance_m, "
+           "p.override_reason, CASE WHEN p.photo IS NULL THEN 0 ELSE 1 END AS has_photo, "
+           "p.resident_response, p.resident_note "
            "FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
            "JOIN requests r ON r.id = d.request_id "
-           "JOIN localities l ON l.id = r.locality_id")
+           "JOIN localities l ON l.id = r.locality_id "
+           "LEFT JOIN delivery_proofs p ON p.delivery_id = d.id")
     params = []
     if status:
         sql += " WHERE d.status = ?"
@@ -642,6 +654,7 @@ def _persist_trips(trips):
             "capacity_l": int(tanker["capacity_l"]),
             "route_km": round(trip_km, 2), "route_min": round(trip_min, 1),
             "straight_km": trip.get("km"), "straight_km_unordered": trip.get("km_unordered"),
+            "operator_id": tanker["operator_id"],
         })
     db.commit()
     for res in results:
@@ -649,7 +662,13 @@ def _persist_trips(trips):
         notify.notify_request_owner(
             db, res["request_id"],
             f"tanker {res['tanker_reg']} assigned to request #{res['request_id']} "
-            f"({res['allocated_l']:,} L). We'll text you when it leaves.")
+            f"({res['allocated_l']:,} L). We'll tell you when it leaves.")
+    for trip in summaries:
+        n = trip["stops"]
+        notify.notify_operator(
+            db, trip.pop("operator_id"),
+            f"New job for {trip['tanker_reg']}: {n} stop{'s' if n > 1 else ''}, "
+            f"{trip['load_l']:,} L. Open AquaPriority to start.")
     return results, partials, summaries
 
 

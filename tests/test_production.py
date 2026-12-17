@@ -196,8 +196,11 @@ def test_history_bst_endpoint():
     _login(c, "admin-demo")
     did = c.post("/api/admin/allocate", json={"mode": "auto"}).get_json()["allocations"][0]["delivery_id"]
     _login(c, "operator-demo")
-    for s in ("dispatched", "en_route", "fulfilled"):
+    for s in ("dispatched", "en_route"):
         c.post(f"/api/deliveries/{did}/status", json={"status": s})
+    assert c.post(f"/api/deliveries/{did}/confirm", json={
+        "actual_volume_l": 3000, "confirmed_by": "Resident",
+        "override_reason": "GPS off in test"}).status_code == 200
     _login(c, "admin-demo")
     h = c.get("/api/admin/history?from=2000-01-01&to=2999-12-31").get_json()
     assert h["count"] == 1 and h["deliveries"][0]["id"] == did

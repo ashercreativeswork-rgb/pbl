@@ -370,3 +370,8 @@ table.data tbody tr:hover td { background: #f7fafb; }
 .nowrap { white-space: nowrap; }
 /* Multi-stop trip marker: tanker-yellow outline, so a shared load reads at a glance */
 .badge-trip { background: #fff8e0; color: #6b4e00; border: 1px solid #f5b400; }
+#push-btn.push-on { color: #f5b400; }
+#push-btn.push-on::before { content: "● "; }
+.pod-preview { display: block; max-width: 180px; max-height: 140px; margin-top: var(--space-2);
+  border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-soft, #d5dee3); object-fit: cover; }
+.badge-amber { background: #fff3d6; color: #7a4b00; }

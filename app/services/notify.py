@@ -60,10 +60,35 @@ def send_sms(to: str | None, body: str) -> bool:
 
 
 def notify_request_owner(db, request_id: int, message: str) -> bool:
-    """Text the resident who filed `request_id`, if they gave a phone number."""
-    if not enabled():
-        return False
+    """Tell the resident who filed `request_id`: a browser push to every
+    device they turned notifications on for, and an SMS if Twilio is set
+    up and they gave a phone number."""
     row = db.execute(
-        "SELECT u.phone FROM requests r JOIN users u ON u.id = r.user_id "
+        "SELECT u.id, u.phone FROM requests r JOIN users u ON u.id = r.user_id "
         "WHERE r.id = ?", (request_id,)).fetchone()
-    return send_sms(row["phone"] if row else None, f"AquaPriority: {message}")
+    if row is None:
+        return False
+    from app.services import webpush
+    pushed = webpush.send_to_users(db, [row["id"]], {
+        "title": "AquaPriority", "body": message[:1].upper() + message[1:],
+        "url": "/", "tag": f"request-{request_id}"})
+    texted = send_sms(row["phone"], f"AquaPriority: {message}") if enabled() else False
+    return bool(pushed or texted)
+
+
+def notify_operator(db, user_id: int | None, message: str, url: str = "/operator") -> bool:
+    """Browser push to a driver (new job assigned to their tanker)."""
+    if not user_id:
+        return False
+    from app.services import webpush
+    return bool(webpush.send_to_users(db, [user_id], {
+        "title": "AquaPriority", "body": message, "url": url, "tag": "jobs"}))
+
+
+def notify_admins(db, message: str) -> bool:
+    """Browser push to every active admin (disputes, off-site confirmations)."""
+    from app.services import webpush
+    ids = [r["id"] for r in db.execute(
+        "SELECT id FROM users WHERE role = 'admin' AND active = 1").fetchall()]
+    return bool(webpush.send_to_users(db, ids, {
+        "title": "AquaPriority admin", "body": message, "url": "/admin", "tag": "admin"}))

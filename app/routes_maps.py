@@ -17,6 +17,7 @@ from app.auth import login_required, role_required
 from app.core.rate_limit import rate_limit
 from app.db import parse_ts, utc_now
 from app.services import geocoding
+from app.routes_proof import proof_summary
 from app.services.routing import haversine_km, route as road_route
 
 maps_bp = Blueprint("maps", __name__)
@@ -201,7 +202,9 @@ def tracking(req_id):
             "route_duration_min": d["route_duration_min"],
             "route_provider": d["route_provider"],
             "tanker_position": live, **progress,
-            "dispatched_at": d["dispatched_at"], "delivered_at": d["delivered_at"]})
+            "dispatched_at": d["dispatched_at"], "delivered_at": d["delivered_at"],
+            "actual_volume_l": d["actual_volume_l"], "confirmed_by": d["confirmed_by"],
+            "proof": proof_summary(db, d["id"]) if d["status"] == "fulfilled" else None})
     return jsonify({"request_id": req_id, "status": req["status"],
                     "destination": {"lat": dest[0], "lng": dest[1],
                                     "address": req["address"], "locality": req["locality"]},

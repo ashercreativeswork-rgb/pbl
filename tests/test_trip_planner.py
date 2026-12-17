@@ -154,7 +154,8 @@ def test_auto_allocate_builds_a_trip_end_to_end():
         did = stop["delivery_id"]
         assert c.post(f"/api/deliveries/{did}/status", json={"status": "en_route"}).status_code == 200
         r = c.post(f"/api/deliveries/{did}/confirm",
-                   json={"actual_volume_l": stop["allocated_l"], "confirmed_by": "Resident"})
+                   json={"actual_volume_l": stop["allocated_l"], "confirmed_by": "Resident",
+                         "lat": mine[did]["dest_lat"], "lng": mine[did]["dest_lng"]})
         assert r.status_code == 200, r.get_json()
         with app.app_context():
             from app import get_db

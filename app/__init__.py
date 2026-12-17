@@ -205,7 +205,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     def _init_once():
         # Static files and health probes never touch the database.
         from flask import request
-        if request.endpoint in ("static", "auth.healthz"):
+        if request.endpoint in ("static", "auth.healthz", "push.service_worker"):
             return
         ensure_initialised(app)
 
@@ -225,6 +225,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     from app.routes_admin import admin_bp
     from app.routes_maps import maps_bp
     from app.routes_operator import operator_bp
+    from app.routes_proof import proof_bp
+    from app.routes_push import push_bp
     from app.routes_resident import resident_bp
 
     app.register_blueprint(auth_bp)
@@ -232,6 +234,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(operator_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(maps_bp)
+    app.register_blueprint(proof_bp)
+    app.register_blueprint(push_bp)
     if not any(rule.rule == "/" for rule in app.url_map.iter_rules()):
         app.register_blueprint(main_bp)
     register_error_handlers(app)

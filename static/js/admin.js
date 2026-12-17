@@ -25,6 +25,8 @@ const PILL_CLASS = {
   available: "status-fulfilled",
   assigned: "status-dispatched",
   maintenance: "status-cancelled",
+  receipt_confirmed: "status-fulfilled",
+  disputed: "status-cancelled",
 };
 const PILL_LABEL = {
   requested: "Received",
@@ -37,6 +39,8 @@ const PILL_LABEL = {
   cancelled: "Cancelled",
   submitted: "Submitted",
   rerouted: "Rerouted",
+  receipt_confirmed: "Resident confirmed",
+  disputed: "Disputed",
 };
 
 function esc(value) {
@@ -363,6 +367,19 @@ async function patchTankerStatus(sel) {
 }
 
 // ---------- delivery monitor ----------------------------------------------
+/** Proof of delivery at a glance: where it was confirmed, photo, resident's answer. */
+function proofCell(d) {
+  const p = d.proof;
+  if (!p) return d.status === "fulfilled" ? '<span class="muted">none</span>' : "";
+  const parts = [];
+  if (p.on_site) parts.push(`<span class="badge badge-green" title="${p.distance_m != null ? Math.round(p.distance_m) + " m from the pin" : ""}">On site</span>`);
+  else if (p.override_reason) parts.push(`<span class="badge badge-amber" title="${esc(p.override_reason)}">Off site${p.distance_m != null ? ` · ${Math.round(p.distance_m)} m` : ""}</span><div class="muted">${esc(p.override_reason)}</div>`);
+  if (p.has_photo) parts.push(`<a href="/api/deliveries/${d.id}/proof/photo" target="_blank" rel="noopener">Photo</a>`);
+  if (p.resident_response === "confirmed") parts.push('<span class="badge badge-green">Resident: received</span>');
+  if (p.resident_response === "disputed") parts.push(`<span class="badge badge-red" title="${esc(p.resident_note || "")}">Disputed</span><div class="muted">${esc(p.resident_note || "")}</div>`);
+  return parts.join(" ");
+}
+
 async function loadDeliveries() {
   setState("deliveries", "loading", "Loading deliveries…");
   try {
@@ -388,6 +405,7 @@ async function loadDeliveries() {
         <td>${pill(d.status, "delivery")}</td>
         <td class="small">${when(d.assigned_at)}</td>
         <td class="small">${when(d.delivered_at)}</td>
+        <td class="small">${proofCell(d)}</td>
         <td>${["prioritized", "dispatched", "en_route"].includes(d.status)
           ? `<button class="btn btn-danger btn-sm" type="button" data-cancel="${d.id}">Cancel</button>` : ""}</td>
       </tr>`).join("");
