@@ -46,7 +46,9 @@ python run.py          # → http://127.0.0.1:5000
 # 4. Open the login page and sign in with a demo account (see below)
 ```
 
-**Requirements:** `requirements.txt` contains only `flask` — no heavy deps.  
+**Requirements:** the app needs only `flask` and `pyjwt` to run. The other packages in
+`requirements.txt` (talisman, prometheus, alembic, redis, gunicorn) are optional
+production extras — if any fail to install, the app still starts without them.  
 **Database:** SQLite file `aqua.db` is created & seeded on first run (idempotent).  
 **Data persists** across restarts — the `.gitignore` excludes `aqua.db` so your local data stays local.
 
@@ -59,11 +61,11 @@ python run.py          # → http://127.0.0.1:5000
 
 | Role | Username | Password | Portal |
 |---|---|---|---|
-| **Resident** | `resident_demo` | `demo123` | `/` (dashboard) |
-| **Operator** | `operator_demo` | `demo123` | `/operator` |
-| **Admin** | `admin_demo` | `demo123` | `/admin`, `/algorithms` |
+| **Resident** | `resident-demo` | `demo1234` | `/` (dashboard) |
+| **Operator** | `operator-demo` | `demo1234` | `/operator` |
+| **Admin** | `admin-demo` | `demo1234` | `/admin`, `/algorithms` |
 
-*Exact usernames/passwords come from the seed script (W1 — Mayank). If they differ, the seed data is the source of truth.*
+*These match `app/core/seed.py` exactly (hyphens, not underscores).*
 
 ---
 
@@ -85,9 +87,10 @@ python run.py          # → http://127.0.0.1:5000
 - **Intake queue** — FIFO arrival order (fairness visibility).
 - **Fleet management** — 3 tankers (3k/6k/10k L); PATCH status: `available | assigned | maintenance`.
 - **Allocation**
-  - **Auto** — greedy first-fit decreasing via W2's `allocate()` + Dijkstra route.
+  - **Auto** — greedy best-fit decreasing via W2's `allocate()` + Dijkstra route (depot → locality, stored on the delivery).
   - **Manual** — pick request + tanker; explicit partial fulfilment (covered vs pending litres, request marked `partial`).
 - **Delivery monitor** — active + recent deliveries with route, timestamps, progress pills.
+- **Audit trail** — newest events from the append-only linked list (`GET /api/admin/audit`).
 - **CSV export** — `aquapriority-report.csv` with API.md columns; optional `?from=&to=` date filter.
 - **Algorithms page** (`/algorithms`) — all 7 structures, complexities, worked examples, labelled simulated.
 
@@ -100,12 +103,15 @@ python run.py          # → http://127.0.0.1:5000
 | 1 | **Hash Map** | `algorithms/hash_store.py` | O(1) request lookup by ID & locality | put/get/remove O(1) avg |
 | 2 | **FIFO Queue** | `algorithms/intake_queue.py` | Fair arrival-order intake | enqueue/dequeue/peek O(1) |
 | 3 | **Max Heap** | `algorithms/priority_heap.py` | Dynamic emergency triage ranking | insert/extract/update O(log N) |
-| 4 | **Greedy Allocator** | `algorithms/allocation.py` | First-fit decreasing tanker assignment | O(M log M + N·M) |
+| 4 | **Greedy Allocator** | `algorithms/allocation.py` | Best-fit decreasing tanker assignment | O(M log M + N·M) |
 | 5 | **Road Graph + Dijkstra** | `algorithms/road_graph.py` | Shortest depot→locality route (25 nodes, 40 edges) | O((V+E) log V) |
 | 6 | **Linked List** | `algorithms/audit_list.py` | Append-only audit trail | append O(1) |
-| 7 | **BST** | `algorithms/history_bst.py` | Timestamp-indexed history search | insert/search/range O(log K) avg |
+| 7 | **AVL BST** | `algorithms/history_bst.py` | Timestamp-indexed history search | insert/search O(log K) worst, range O(log K + R) |
 
-Run `pytest tests/ -v` to verify the two worked examples from the presentation:
+Priority ages automatically: `wait_hours` is recomputed from each request's
+submission time whenever the board is shown, so a long-waiting request climbs.
+
+Run `pytest tests/ -v` (tests use a throwaway database, never your `aqua.db`) to verify the two worked examples from the presentation:
 - Priority scores: **B=18.7 → A=13.7 → C=10.4** (extract order B→A→C)
 - Greedy allocation: **10k→B(9,000), 6k→A(5,000), 3k→C(3,000)** → **2,000 L unused**
 
@@ -171,7 +177,7 @@ FIFO Intake Queue (arrival order)
 Max Heap (priority score = 0.5*severity + 0.3*wait_hours + 0.2*population/1000)
      │
      ▼
-Auto-allocate (greedy first-fit decreasing)
+Auto-allocate (greedy best-fit decreasing)
      │
      ├── Request: status → allocated / partial
      ├── Tanker: status → assigned
@@ -197,10 +203,9 @@ History BST (timestamp search) → CSV report export
 |---|---|
 | **Synthetic demand** | All requests, localities, populations, and severity scores are seeded or manually entered for the prototype. No live SCADA / IoT integration. |
 | **No live GPS** | Tanker positions, routes, and ETA are computed via Dijkstra on a **simulated 25-node / 40-edge graph**. Not real navigation. |
-| **Greedy ≠ optimal** | The allocator is first-fit decreasing — fast and transparent, but not globally optimal (bin-packing is NP-hard). |
+| **Greedy ≠ optimal** | The allocator is best-fit decreasing — fast and transparent, but not globally optimal (bin-packing is NP-hard). One tanker per request per run; run auto-allocate again to cover a partial remainder. |
 | **No payments / SMS** | No billing, no payment gateway, no SMS/WhatsApp notifications. |
 | **Simulated road graph** | The 25-node network covers a subset of Mangaluru wards; distances are approximate. |
-| **Unbalanced BST** | `HistoryBST` is a plain BST — acknowledged degradation to O(K) worst-case (docstring). |
 | **Single-threaded dev server** | `run.py` uses Flask's built-in server — not for production. |
 
 ---

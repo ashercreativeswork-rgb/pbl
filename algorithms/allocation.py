@@ -1,4 +1,4 @@
-"""Greedy tanker allocation (first-fit decreasing) — O(M log M + N).
+"""Greedy tanker allocation (decreasing best-fit) — O(M log M + N*M).
 
 Why this structure fits this operation:
     Emergency water requests arrive already ranked by priority (from the max
@@ -23,8 +23,10 @@ def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
         1. Filter tankers to ``status == 'available'`` and sort by
            ``capacity_l`` descending (10,000 -> 6,000 -> 3,000 L).
         2. Walk ``requests`` in their pre-ranked priority order (highest first).
-        3. Assign the largest remaining available tanker to the top request
-           (each tanker is used at most once per call).
+        3. For each request, assign the smallest remaining tanker that covers
+           its whole demand (best fit); if none is big enough, assign the
+           largest remaining tanker and record the shortfall. Each tanker is
+           used at most once per call.
         4. Record partial fulfilment explicitly whenever
            ``allocated_l < planned_l``.
 
@@ -50,10 +52,9 @@ def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
     )
 
     allocations: list[dict] = []
-    tanker_idx = 0
 
     for req in requests:
-        if tanker_idx >= len(available_tankers):
+        if not available_tankers:
             break
 
         planned_l = int(req["required_volume_l"])
@@ -62,8 +63,16 @@ def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
         if remaining_demand <= 0:
             continue
 
-        tanker = available_tankers[tanker_idx]
-        tanker_idx += 1
+        # Best fit: the SMALLEST remaining tanker that covers the whole demand
+        # (so a 2,000 L request does not burn the 10,000 L tanker). If no
+        # tanker is big enough, take the LARGEST one and record the shortfall.
+        # The list is sorted descending, so scan from the small end.
+        chosen_idx = 0  # largest, used when nothing fits
+        for i in range(len(available_tankers) - 1, -1, -1):
+            if int(available_tankers[i]["capacity_l"]) >= remaining_demand:
+                chosen_idx = i
+                break
+        tanker = available_tankers.pop(chosen_idx)  # each tanker used once
 
         capacity_l = int(tanker["capacity_l"])
         allocated_l = min(remaining_demand, capacity_l)

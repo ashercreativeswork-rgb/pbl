@@ -89,10 +89,11 @@ Extract order: B → A → C.
 ```python
 def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
     """
-    Greedy first-fit decreasing:
+    Greedy decreasing best-fit:
       1. Sort tankers by capacity DESC (10,000 → 6,000 → 3,000 L)
       2. requests arrive ALREADY RANKED (highest priority first)
-      3. Assign the largest remaining suitable tanker to the top request
+      3. Assign the smallest remaining tanker that covers the request's
+         whole demand; if none can, assign the largest remaining tanker
       4. Record partial fulfilment explicitly
 
     Each request dict needs:  id, required_volume_l
@@ -177,7 +178,7 @@ class HistoryBST:
 
 **Why:** historical delivery records keyed by time; BST gives
 O(log K) average lookup and ordered range queries. (Note in docstring:
-an unbalanced tree degrades to a list — acknowledged limitation.)
+implemented as an AVL tree so chronological inserts keep O(log K) height.)
 
 ---
 

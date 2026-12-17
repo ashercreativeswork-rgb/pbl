@@ -5,7 +5,7 @@ For production, replace with Redis-backed implementation.
 """
 import time
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import Callable, Dict, Optional, Tuple
@@ -32,7 +32,7 @@ DEFAULT_LIMITS: Dict[str, RateLimitConfig] = {
 
 
 # In-memory storage: {key: [(timestamp, count), ...]}
-_request_history: Dict[str, list] = defaultdict(list)
+_request_history: Dict[str, deque] = defaultdict(deque)
 _history_lock = threading.Lock()
 
 
@@ -50,7 +50,7 @@ def _clean_old_entries(key: str, window_seconds: int) -> None:
     history = _request_history[key]
     # Remove from front while oldest is expired
     while history and history[0][0] < cutoff:
-        history.pop(0)
+        history.popleft()
 
 
 def _check_rate_limit(key: str, limit: int, window_seconds: int) -> Tuple[bool, int, int]:
@@ -85,7 +85,8 @@ def rate_limit(
         @wraps(fn)
         def wrapper(*args, **kwargs):
             # Skip rate limiting in test mode
-            if current_app.config.get('TESTING', False):
+            if current_app.config.get('TESTING', False) or \
+                    not current_app.config.get('RATELIMIT_ENABLED', True):
                 return fn(*args, **kwargs)
 
             # Resolve config
@@ -107,21 +108,22 @@ def rate_limit(
             key = _get_client_key(config)
             allowed, remaining, reset_seconds = _check_rate_limit(key, config.limit, config.window_seconds)
 
-            # Add rate limit headers
-            from flask import jsonify, make_response
-
-            response = fn(*args, **kwargs)
-            if hasattr(response, "headers"):
-                response.headers["X-RateLimit-Limit"] = str(config.limit)
-                response.headers["X-RateLimit-Remaining"] = str(remaining)
-                response.headers["X-RateLimit-Reset"] = str(reset_seconds)
-
+            # Block BEFORE running the view, otherwise a "blocked" login
+            # would still sign the user in (and a blocked POST still writes).
             if not allowed:
-                return jsonify({
-                    "error": "Rate limit exceeded",
+                resp = jsonify({
+                    "error": "Too many attempts. Please wait and try again.",
                     "retry_after": reset_seconds,
-                }), 429
+                })
+                resp.status_code = 429
+                resp.headers["Retry-After"] = str(reset_seconds)
+                return resp
 
+            from flask import make_response
+            response = make_response(fn(*args, **kwargs))
+            response.headers["X-RateLimit-Limit"] = str(config.limit)
+            response.headers["X-RateLimit-Remaining"] = str(max(remaining - 1, 0))
+            response.headers["X-RateLimit-Reset"] = str(reset_seconds)
             return response
         return wrapper
     return decorator

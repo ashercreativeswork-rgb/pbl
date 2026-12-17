@@ -17,19 +17,29 @@ import sqlite3
 from pathlib import Path
 
 from flask import Flask, g
-from flask_talisman import Talisman
-from prometheus_client import REGISTRY
-from prometheus_flask_exporter import PrometheusMetrics
+
+# Optional production extras. The app must boot with Flask alone
+# (README: "pip install flask" is enough), so these are soft imports.
+try:
+    from flask_talisman import Talisman
+except ImportError:  # pragma: no cover - optional dependency
+    Talisman = None
+try:
+    from prometheus_client import REGISTRY
+    from prometheus_flask_exporter import PrometheusMetrics
+except ImportError:  # pragma: no cover - optional dependency
+    REGISTRY = PrometheusMetrics = None
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "aqua.db"
+DB_PATH = Path(os.environ.get("DATABASE_PATH") or BASE_DIR / "aqua.db")
 SCHEMA_PATH = BASE_DIR / "schema.sql"
 
 
 def get_db():
     """Return the per-request SQLite connection (stored on flask.g)."""
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
+        from flask import current_app
+        g.db = sqlite3.connect(current_app.config.get("DATABASE", str(DB_PATH)))
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
@@ -42,13 +52,13 @@ def close_db(e=None):
         db.close()
 
 
-def init_db():
+def init_db(db_path=None):
     """Create tables from schema.sql if they do not exist.
 
     schema.sql only uses CREATE TABLE/INDEX IF NOT EXISTS, so this never
     wipes data — existing aqua.db content survives every restart.
     """
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(db_path or DB_PATH)
     try:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.commit()
@@ -56,7 +66,7 @@ def init_db():
         conn.close()
 
 
-def create_app():
+def create_app(test_config=None):
     # Templates/static live at the REPO ROOT (shared by all portals),
     # not inside the app/ package — point Flask at them explicitly.
     app = Flask(
@@ -65,29 +75,31 @@ def create_app():
         static_folder=str(BASE_DIR / "static"),
     )
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
-    app.config["DATABASE"] = str(DB_PATH)
+    # Read at call time so tests (or a deployment) can point elsewhere.
+    app.config["DATABASE"] = os.environ.get("DATABASE_PATH") or str(DB_PATH)
+    if test_config:
+        app.config.update(test_config)
 
-    # Security headers
-    Talisman(
-        app,
-        force_https=False,  # Set True in production with HTTPS
-        strict_transport_security=True,
-        session_cookie_secure=False,  # Set True in production with HTTPS
-        session_cookie_http_only=True,
-        session_cookie_samesite='Lax',
-        content_security_policy={
-            'default-src': "'self'",
-            'script-src': "'self' 'unsafe-inline'",
-            'style-src': "'self' 'unsafe-inline'",
-            'img-src': "'self' data:",
-            'font-src': "'self'",
-        },
-    )
+    # Security headers (only when flask-talisman is installed)
+    if Talisman is not None:
+        Talisman(
+            app,
+            force_https=False,  # Set True in production with HTTPS
+            strict_transport_security=True,
+            session_cookie_secure=False,  # Set True in production with HTTPS
+            session_cookie_http_only=True,
+            session_cookie_samesite='Lax',
+            content_security_policy={
+                'default-src': "'self'",
+                'script-src': "'self' 'unsafe-inline'",
+                'style-src': "'self' 'unsafe-inline'",
+                'img-src': "'self' data:",
+                'font-src': "'self'",
+            },
+        )
 
     # Prometheus metrics - only register in non-test mode, use module-level singleton
-    if not app.config.get('TESTING', False):
-        from prometheus_client import REGISTRY
-        from prometheus_flask_exporter import PrometheusMetrics
+    if not app.config.get('TESTING', False) and PrometheusMetrics is not None:
         global _prometheus_metrics
         if '_prometheus_metrics' not in globals():
             _prometheus_metrics = PrometheusMetrics(app, registry=REGISTRY)
@@ -125,16 +137,18 @@ def create_app():
 
     # Schema + idempotent seed data on startup.
     with app.app_context():
-        init_db()
+        init_db(app.config["DATABASE"])
         from app.core.seed import seed_db
         seed_db(get_db())  # closed by close_db() teardown
 
-        # Run Alembic migrations
+        # Run Alembic migrations (optional; schema.sql already created tables)
         try:
             from alembic.config import Config
             from alembic import command
             alembic_cfg = Config(str(BASE_DIR / "alembic.ini"))
             command.upgrade(alembic_cfg, "head")
+        except ImportError:
+            pass  # alembic not installed - schema.sql is the source of truth
         except Exception as e:
             app.logger.warning(f"Alembic migration failed: {e}")
 

@@ -220,6 +220,31 @@ async function loadQueue() {
   }
 }
 
+// ---------- audit trail (linked list) --------------------------------------
+async function loadAudit() {
+  setState("audit", "loading", "Loading audit trail…");
+  try {
+    const data = await getJSON("/api/admin/audit?limit=25");
+    const rows = data.events || [];
+    if (!rows.length) {
+      setState("audit", "empty", "No events yet",
+        "Submissions, allocations and delivery updates are appended here.");
+      return;
+    }
+    $("audit-body").innerHTML = rows.map((e) => `
+      <tr>
+        <td class="small">${when(e.created_at)}</td>
+        <td>${pill(e.event)}</td>
+        <td class="mono">${e.request_id ? "#" + e.request_id : "—"}</td>
+        <td class="small">${esc(e.detail || "")}</td>
+      </tr>`).join("");
+    showTable("audit");
+  } catch (err) {
+    setState("audit", "error", "Couldn't load the audit trail",
+      err.message, loadAudit);
+  }
+}
+
 // ---------- fleet ----------------------------------------------------------
 async function loadFleet() {
   setState("fleet", "loading", "Loading fleet…");
@@ -390,6 +415,7 @@ async function postAllocate(payload, button) {
       `Allocation saved — ${data.allocations.length} tanker run(s).`);
     await Promise.all([
       loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(),
+      loadAudit(),
     ]);
   } catch (err) {
     const boxId = err.field && FIELD_ERROR_BOX[err.field];
@@ -561,6 +587,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btn-csv").addEventListener("click", exportCsv);
   Promise.all([
     loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(),
+    loadAudit(),
   ]).catch(() => {
     /* every loader already renders its own error state */
   });

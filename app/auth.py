@@ -138,10 +138,10 @@ def login():
     - HTML form: 302 redirect to role home (session)
     - JSON: {access_token, refresh_token, token_type, user} (for API clients)
     """
-    if g.user is not None:
-        return redirect(_home_for(g.user["role"]))
-
+    # Already signed in: GET goes home, but a POST may switch accounts.
     if request.method == "GET":
+        if g.user is not None:
+            return redirect(_home_for(g.user["role"]))
         return render_template("login.html")
 
     data = request.get_json(silent=True) or request.form.to_dict()
@@ -163,7 +163,7 @@ def login():
         (username,),
     ).fetchone()
     if row is None or not check_password_hash(row["password_hash"], password):
-        return jsonify({"error": "Invalid username or password.", "field": "password"}), 401
+        return fail("Invalid username or password.", "password", 401)
 
     session.clear()
     session["user_id"] = row["id"]
@@ -191,7 +191,7 @@ def login():
 @rate_limit(config_name="register")
 def register():
     """Self-registration. POST always answers JSON: 201 / 400 / 409."""
-    if g.user is not None:
+    if request.method == "GET" and g.user is not None:
         return redirect(_home_for(g.user["role"]))
 
     db = get_db()

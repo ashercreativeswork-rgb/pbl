@@ -10,8 +10,7 @@ from functools import wraps
 from flask import Blueprint, g, jsonify, redirect, render_template, request, session, url_for
 
 from app import get_db
-from algorithms.audit_list import DeliveryLog
-from app.core.dsa import get_history_bst
+from app.core.dsa import get_history_bst, log_event, sync_request
 
 try:
     from app.auth import login_required, role_required
@@ -141,25 +140,17 @@ def _fetch_delivery(db, delivery_id: int):
 
 
 def _record_audit(db, request_id: int, delivery_id: int, event: str, detail: str) -> None:
-    db.execute(
+    cur = db.execute(
         """
         INSERT INTO audit_log (request_id, delivery_id, event, detail)
         VALUES (?, ?, ?, ?)
         """,
         (request_id, delivery_id, event, detail),
     )
-    try:
-        log = DeliveryLog()
-        log.append(
-            {
-                "request_id": request_id,
-                "delivery_id": delivery_id,
-                "event": event,
-                "detail": detail,
-            }
-        )
-    except NotImplementedError:
-        pass
+    # Mirror into the shared append-only linked list (O(1) tail append).
+    row = db.execute("SELECT * FROM audit_log WHERE id = ?", (cur.lastrowid,)).fetchone()
+    if row is not None:
+        log_event(dict(row))
 
 
 def _finalize_delivery_side_effects(db, delivery_row) -> None:
@@ -309,6 +300,7 @@ def update_status(delivery_id: int):
         f"Delivery #{delivery_id} ({row['tanker_reg']}) marked {target} for {row['locality']}.",
     )
     db.commit()
+    sync_request(db, row["request_id"])
 
     # Insert into HistoryBST for O(log K + R) historical range queries
     try:
@@ -424,6 +416,7 @@ def confirm_delivery(delivery_id: int):
         f"Delivery #{delivery_id} fulfilled: {actual_volume_l:,} L confirmed by {confirmed_by}.",
     )
     db.commit()
+    sync_request(db, row["request_id"])
 
     # Insert into HistoryBST for O(log K + R) historical range queries
     try:

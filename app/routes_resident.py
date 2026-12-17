@@ -10,11 +10,10 @@ from functools import wraps
 from flask import Blueprint, g, jsonify, redirect, render_template, request, session, url_for
 
 from app import get_db
-from algorithms.audit_list import DeliveryLog
 from algorithms.intake_queue import IntakeQueue
 from algorithms.priority_heap import PriorityHeap, priority_score
 from algorithms.hash_store import RequestStore
-from app.core.dsa import get_request_store
+from app.core.dsa import get_request_store, log_event, refresh_priorities
 
 try:
     from app.auth import login_required, role_required
@@ -229,6 +228,7 @@ def _serialize_delivery(row) -> dict:
 
 def _compute_active_ranks(db) -> dict[int, int]:
     """Rank all non-fulfilled requests using W2's PriorityHeap (fallback if stubbed)."""
+    refresh_priorities(db)  # age waiting requests so long waits climb
     rows = db.execute(
         """
         SELECT r.id, r.severity, r.wait_hours, r.population_served, r.priority_score
@@ -442,18 +442,16 @@ def create_request():
     )
 
     detail = f"Submitted for {loc_row['name']} ({required_volume_l} L, score {score})"
-    db.execute(
+    audit_cur = db.execute(
         """
         INSERT INTO audit_log (request_id, event, detail)
         VALUES (?, 'submitted', ?)
         """,
         (req_id, detail),
     )
-    try:
-        audit = DeliveryLog()
-        audit.append({"request_id": req_id, "event": "submitted", "detail": detail})
-    except NotImplementedError:
-        pass
+    audit_row = db.execute("SELECT * FROM audit_log WHERE id = ?", (audit_cur.lastrowid,)).fetchone()
+    if audit_row is not None:
+        log_event(dict(audit_row))
 
     db.commit()
 

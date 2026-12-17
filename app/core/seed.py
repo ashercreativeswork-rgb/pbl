@@ -107,6 +107,26 @@ assert len(_EDGES) == 40, f"road graph must have 40 edges, got {len(_EDGES)}"
 assert len(ROAD_GRAPH) == 25, f"road graph must have 25 nodes, got {len(ROAD_GRAPH)}"
 
 
+_ROAD_GRAPH_SINGLETON = None
+
+
+def build_road_graph():
+    """Return the seeded 25-node / 40-edge network as a W2 ``RoadGraph``.
+
+    Built once and cached: the graph is static seed data, so every
+    allocation reuses it and Dijkstra runs on a ready adjacency list.
+    """
+    global _ROAD_GRAPH_SINGLETON
+    if _ROAD_GRAPH_SINGLETON is None:
+        from algorithms.road_graph import RoadGraph
+
+        graph = RoadGraph()
+        for u, v, km in _EDGES:
+            graph.add_edge(u, v, km)
+        _ROAD_GRAPH_SINGLETON = graph
+    return _ROAD_GRAPH_SINGLETON
+
+
 def seed_db(conn) -> dict:
     """Insert any missing seed rows. Idempotent — safe every boot.
 

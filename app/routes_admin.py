@@ -17,7 +17,9 @@ from functools import wraps
 from flask import Blueprint, Response, jsonify, render_template, request
 
 from app import get_db
-from app.core.dsa import get_request_store, get_history_bst
+from app.core.dsa import (WAITING_STATUSES, get_delivery_log,
+                          get_history_bst, get_request_store, log_event,
+                          refresh_priorities, sync_request)
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -169,6 +171,7 @@ def _ranked_requests(statuses=None):
     (same ordering contract, computed from the DB columns).
     """
     db = get_db()
+    refresh_priorities(db)  # age waiting requests before ranking
     sql = ("SELECT r.*, l.name AS locality FROM requests r "
            "JOIN localities l ON l.id = r.locality_id")
     params = []
@@ -193,12 +196,20 @@ def _ranked_requests(statuses=None):
 
 
 def _intake_queue():
-    """FIFO intake order (arrival order) — wires W2's IntakeQueue."""
+    """FIFO intake order (arrival order) — wires W2's IntakeQueue.
+
+    Only requests still waiting for water are in the queue; once a
+    request is allocated it has left the queue.
+    """
     db = get_db()
+    refresh_priorities(db)
+    placeholders = ",".join("?" * len(WAITING_STATUSES))
     rows = db.execute(
         "SELECT r.*, l.name AS locality FROM requests r "
         "JOIN localities l ON l.id = r.locality_id "
-        "ORDER BY r.created_at ASC, r.id ASC"
+        f"WHERE r.status IN ({placeholders}) "
+        "ORDER BY r.created_at ASC, r.id ASC",
+        WAITING_STATUSES,
     ).fetchall()
     reqs = [_request_dict(r) for r in rows]
     try:
@@ -265,8 +276,27 @@ def api_requests():
     status = request.args.get("status")
     if status and status not in VALID_REQUEST_STATUSES:
         return _err("unknown request status", "status")
-    return jsonify({"requests":
-                    _ranked_requests((status,) if status else None)})
+    ranked = _ranked_requests((status,) if status else None)
+    locality = (request.args.get("locality") or "").strip()
+    if locality:
+        # Hash-map secondary index: O(1) bucket lookup instead of a scan.
+        ids = {r["id"] for r in get_request_store().by_locality(locality)}
+        ranked = [r for r in ranked if r["id"] in ids]
+    return jsonify({"requests": ranked})
+
+
+@admin_bp.route("/api/admin/audit")
+@login_required
+@role_required("admin")
+def api_audit():
+    """Audit trail from the linked list, newest first (?limit=, default 50)."""
+    try:
+        limit = max(1, min(int(request.args.get("limit", 50)), 500))
+    except ValueError:
+        return _err("limit must be an integer", "limit")
+    log = get_delivery_log()
+    events = log.to_list()[-limit:][::-1]
+    return jsonify({"events": events, "total": log.size()})
 
 
 @admin_bp.route("/api/admin/queue")
@@ -499,12 +529,15 @@ def _persist_allocations(matches):
             detail += f", {pending} L pending"
         if route_path:
             detail += f", route {route_path} ({route_km} km)"
-        db.execute(
+        cur = db.execute(
             "INSERT INTO audit_log (request_id, delivery_id, event, detail)"
             " VALUES (?, ?, 'allocated', ?)",
             (request_id, delivery_id, detail))
+        log_event(dict(db.execute("SELECT * FROM audit_log WHERE id = ?",
+                                  (cur.lastrowid,)).fetchone()))
 
         results.append({
+            "delivery_id": delivery_id,
             "request_id": request_id,
             "tanker_id": tanker_id,
             "tanker_reg": tanker["reg_no"],
@@ -518,6 +551,8 @@ def _persist_allocations(matches):
         if pending > 0:
             partials.append({"request_id": request_id, "pending_l": pending})
     db.commit()
+    for res in results:
+        sync_request(db, res["request_id"])
     return results, partials
 
 

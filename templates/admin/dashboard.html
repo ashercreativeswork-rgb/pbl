@@ -185,6 +185,26 @@
     </div>
   </div>
 
+  <!-- ===== Audit trail (linked list) ===== -->
+  <div class="card mb-4" id="card-audit">
+    <div class="card-title">
+      Audit trail
+      <span class="badge badge-yellow">Linked list · append-only</span>
+    </div>
+    <div class="state" id="audit-state">
+      <div class="spinner"></div>
+      <div class="state-title">Loading audit trail…</div>
+    </div>
+    <div class="table-wrap hidden" id="audit-table">
+      <table class="data">
+        <thead>
+          <tr><th>Time</th><th>Event</th><th>Req</th><th>Detail</th></tr>
+        </thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </div>
+  </div>
+
   <!-- ===== CSV report ===== -->
   <div class="card" id="card-report">
     <div class="card-title">
