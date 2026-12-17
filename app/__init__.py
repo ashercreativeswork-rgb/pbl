@@ -1,111 +1,195 @@
-"""AquaPriority Flask application factory — Mayank (W1).
+"""AquaPriority Flask application factory.
 
-Responsibilities:
-  - per-request SQLite connection on flask.g (get_db / close_db)
-  - init_db() applies schema.sql (CREATE ... IF NOT EXISTS — idempotent,
-    so aqua.db persists across restarts; the file is gitignored)
-  - registers the auth blueprint plus the portal blueprints
-  - registers W1's root-route fallback only when nobody else claimed "/"
-  - wires JSON/HTML error handlers (400/401/403/404/409)
-  - runs the idempotent seed on startup (10 localities, 3 tankers,
-    25-node/40-edge graph as data, 3 demo accounts)
-  - runs Alembic migrations on startup
-  - configures security headers, metrics, structured logging
+- Config comes from environment variables (app/config.py, `.env.example`).
+- Database: Postgres when DATABASE_URL is set (production / Vercel),
+  otherwise a local SQLite file (development). See app/db.py.
+- On the first request of each server instance the schema is applied,
+  missing columns are added, and seed data is ensured (idempotent).
+- Security headers (CSP allowing the map library + tile server), secure
+  session cookies in production, JSON/HTML error handlers.
 """
+from __future__ import annotations
+
+import logging
 import os
-import sqlite3
+import threading
 from pathlib import Path
+from urllib.parse import urlparse
 
 from flask import Flask, g
-from flask_talisman import Talisman
-from prometheus_client import REGISTRY
-from prometheus_flask_exporter import PrometheusMetrics
+
+from app import config as app_config
+from app.db import Database
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "aqua.db"
 SCHEMA_PATH = BASE_DIR / "schema.sql"
+DB_PATH = BASE_DIR / "aqua.db"
+
+# Columns added after the first release: (table, column, SQL type).
+# Existing databases get them via ALTER TABLE on startup.
+_ADDED_COLUMNS = [
+    ("localities", "lat", "REAL"), ("localities", "lng", "REAL"),
+    ("users", "active", "INTEGER NOT NULL DEFAULT 1"),
+    ("tankers", "operator_id", "INTEGER"),
+    ("tankers", "base_lat", "REAL"), ("tankers", "base_lng", "REAL"),
+    ("tankers", "current_lat", "REAL"), ("tankers", "current_lng", "REAL"),
+    ("tankers", "location_updated_at", "TEXT"),
+    ("requests", "lat", "REAL"), ("requests", "lng", "REAL"),
+    ("requests", "address", "TEXT"),
+    ("deliveries", "route_duration_min", "REAL"),
+    ("deliveries", "route_geometry", "TEXT"),
+    ("deliveries", "route_provider", "TEXT"),
+    ("deliveries", "cancel_reason", "TEXT"),
+]
+
+# Status CHECK constraints widened since the first release (Postgres can
+# replace them in place; SQLite cannot, so old local files keep the old
+# rule and cancelling there reports how to recreate the file).
+_STATUS_CHECKS = {
+    "requests": ("requested", "prioritized", "allocated", "dispatched",
+                 "en_route", "fulfilled", "partial", "cancelled"),
+    "deliveries": ("prioritized", "dispatched", "en_route", "fulfilled", "cancelled"),
+}
+
+_init_lock = threading.Lock()
+_initialised: set[str] = set()
 
 
-def get_db():
-    """Return the per-request SQLite connection (stored on flask.g)."""
+def _open_db(app) -> Database:
+    return Database(app.config.get("DATABASE_URL") or "",
+                    sqlite_path=app.config["DATABASE"])
+
+
+def get_db() -> Database:
+    """Per-request database connection (stored on flask.g)."""
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        from flask import current_app
+
+        g.db = _open_db(current_app)
     return g.db
 
 
 def close_db(e=None):
-    """Close the request-scoped connection (teardown_appcontext)."""
     db = g.pop("db", None)
     if db is not None:
-        db.close()
+        try:
+            if e is not None:
+                db.rollback()
+        finally:
+            db.close()
 
 
-def init_db():
-    """Create tables from schema.sql if they do not exist.
+def init_db(db: Database) -> None:
+    """Apply schema.sql and add any columns introduced since (idempotent)."""
+    db.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for table, column, sql_type in _ADDED_COLUMNS:
+        if column not in db.columns(table):
+            if db.is_postgres:
+                sql_type = sql_type.replace("REAL", "DOUBLE PRECISION")
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
+    if db.is_postgres:
+        for table, values in _STATUS_CHECKS.items():
+            allowed = ", ".join(f"'{v}'" for v in values)
+            db.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_status_check")
+            db.execute(f"ALTER TABLE {table} ADD CONSTRAINT {table}_status_check "
+                       f"CHECK (status IN ({allowed}))")
+    db.commit()
 
-    schema.sql only uses CREATE TABLE/INDEX IF NOT EXISTS, so this never
-    wipes data — existing aqua.db content survives every restart.
-    """
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-        conn.commit()
-    finally:
-        conn.close()
+
+def ensure_initialised(app) -> None:
+    """Schema + seed once per process per database (cheap on warm starts)."""
+    key = app.config.get("DATABASE_URL") or app.config["DATABASE"]
+    if key in _initialised:
+        return
+    with _init_lock:
+        if key in _initialised:
+            return
+        db = _open_db(app)
+        try:
+            init_db(db)
+            from app.core.seed import seed_db
+
+            seed_db(db, app.config)
+        finally:
+            db.close()
+        _initialised.add(key)
 
 
-def create_app():
-    # Templates/static live at the REPO ROOT (shared by all portals),
-    # not inside the app/ package — point Flask at them explicitly.
+def _security_headers(app):
+    tile_host = urlparse(app.config["MAP_TILE_URL"].replace("{s}", "a")).netloc
+    tile_src = f"https://{tile_host}" if tile_host else ""
+    # {s} subdomain tiles (a/b/c.tile...) -> allow the wildcard too
+    if "{s}" in app.config["MAP_TILE_URL"] and tile_host.count(".") >= 2:
+        tile_src += " https://*." + tile_host.split(".", 1)[1]
+    csp = "; ".join([
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+        f"img-src 'self' data: blob: https://cdn.jsdelivr.net {tile_src}".strip(),
+        "font-src 'self'",
+        "connect-src 'self'",
+        "frame-ancestors 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+    ])
+
+    @app.after_request
+    def add_headers(resp):
+        resp.headers.setdefault("Content-Security-Policy", csp)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        resp.headers.setdefault("Permissions-Policy",
+                                "geolocation=(self), camera=(), microphone=()")
+        if app.config["SESSION_COOKIE_SECURE"]:
+            resp.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains")
+        return resp
+
+
+def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(
         __name__,
         template_folder=str(BASE_DIR / "templates"),
         static_folder=str(BASE_DIR / "static"),
     )
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
-    app.config["DATABASE"] = str(DB_PATH)
+    app_config.load(app)
+    # SQLite file location (ignored when DATABASE_URL points at Postgres).
+    # On Vercel without DATABASE_URL the only writable place is /tmp,
+    # but that is wiped constantly -> production refuses to start that way.
+    app.config["DATABASE"] = os.environ.get("DATABASE_PATH") or str(DB_PATH)
+    if test_config:
+        app.config.update(test_config)
+    if app_config.is_production() and not app.config["DATABASE_URL"] \
+            and not app.config.get("TESTING"):
+        raise RuntimeError(
+            "DATABASE_URL is required in production (e.g. a Neon Postgres "
+            "connection string). SQLite files do not persist on Vercel.")
 
-    # Security headers
-    Talisman(
-        app,
-        force_https=False,  # Set True in production with HTTPS
-        strict_transport_security=True,
-        session_cookie_secure=False,  # Set True in production with HTTPS
-        session_cookie_http_only=True,
-        session_cookie_samesite='Lax',
-        content_security_policy={
-            'default-src': "'self'",
-            'script-src': "'self' 'unsafe-inline'",
-            'style-src': "'self' 'unsafe-inline'",
-            'img-src': "'self' data:",
-            'font-src': "'self'",
-        },
-    )
-
-    # Prometheus metrics - only register in non-test mode, use module-level singleton
-    if not app.config.get('TESTING', False):
-        from prometheus_client import REGISTRY
-        from prometheus_flask_exporter import PrometheusMetrics
-        global _prometheus_metrics
-        if '_prometheus_metrics' not in globals():
-            _prometheus_metrics = PrometheusMetrics(app, registry=REGISTRY)
-            if not hasattr(_prometheus_metrics, '_app_info_registered'):
-                _prometheus_metrics.info('app_info', 'AquaPriority application info', version='1.0.0')
-                _prometheus_metrics._app_info_registered = True
-        metrics = _prometheus_metrics
-    else:
-        # In test mode, don't create PrometheusMetrics at all
-        metrics = None
-
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
     app.teardown_appcontext(close_db)
+    _security_headers(app)
 
-    # Blueprints. Portal blueprints register FIRST so W3's resident
-    # dashboard can claim "/" before W1's fallback (see below).
+    @app.before_request
+    def _init_once():
+        ensure_initialised(app)
+
+    @app.context_processor
+    def _inject_map_config():
+        return {"map_config": {
+            "tileUrl": app.config["MAP_TILE_URL"],
+            "attribution": app.config["MAP_TILE_ATTRIBUTION"],
+            "center": [app.config["MAP_CENTER_LAT"], app.config["MAP_CENTER_LNG"]],
+            "depot": {"name": app.config["DEPOT_NAME"],
+                      "lat": app.config["DEPOT_LAT"],
+                      "lng": app.config["DEPOT_LNG"]},
+        }}
+
     from app.auth import auth_bp
     from app.main import main_bp, register_error_handlers
     from app.routes_admin import admin_bp
+    from app.routes_maps import maps_bp
     from app.routes_operator import operator_bp
     from app.routes_resident import resident_bp
 
@@ -113,33 +197,18 @@ def create_app():
     app.register_blueprint(resident_bp)
     app.register_blueprint(operator_bp)
     app.register_blueprint(admin_bp)
-
-    # API.md gives "/" to W3's resident dashboard. This fallback only
-    # registers when no other blueprint has claimed the root path, so
-    # W3's merge simply takes over with zero route collision.
+    app.register_blueprint(maps_bp)
     if not any(rule.rule == "/" for rule in app.url_map.iter_rules()):
         app.register_blueprint(main_bp)
-
-    # JSON {error, field?} for APIs, HTML fallback page for browsers.
     register_error_handlers(app)
 
-    # Schema + idempotent seed data on startup.
-    with app.app_context():
-        init_db()
-        from app.core.seed import seed_db
-        seed_db(get_db())  # closed by close_db() teardown
+    @app.cli.command("init-db")
+    def init_db_command():
+        """Create tables and seed data now: `flask --app wsgi init-db`."""
+        ensure_initialised(app)
+        print("Database ready.")
 
-        # Run Alembic migrations
-        try:
-            from alembic.config import Config
-            from alembic import command
-            alembic_cfg = Config(str(BASE_DIR / "alembic.ini"))
-            command.upgrade(alembic_cfg, "head")
-        except Exception as e:
-            app.logger.warning(f"Alembic migration failed: {e}")
-
-        # Initialise in-memory DSA structures (Hash Map + BST)
-        from app.core.dsa import init_dsa
-        init_dsa()
-
+    # Initialise eagerly for local dev/tests so the first page is fast.
+    if not app_config.is_production():
+        ensure_initialised(app)
     return app

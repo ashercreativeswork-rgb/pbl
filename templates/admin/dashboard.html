@@ -2,60 +2,78 @@
 {% block title %}Admin dashboard{% endblock %}
 
 {% block nav %}
-<a href="/admin" class="active">Dashboard</a>
-<a href="/algorithms">Algorithms</a>
-<form method="post" action="/logout" style="display:inline;">
-  <button type="submit"
-    style="background:transparent;border:1px solid rgba(255,255,255,.55);color:#fff;padding:6px 12px;border-radius:6px;font-family:inherit;font-size:14px;cursor:pointer;">
-    Sign out
-  </button>
+<a href="/admin" class="active">Operations</a>
+<a href="/algorithms">How ranking works</a>
+<span class="who">{{ g.user.full_name }}</span>
+<form method="post" action="/logout" style="display:inline;margin:0">
+  <button type="submit" class="btn btn-ghost btn-sm">Sign out</button>
 </form>
 {% endblock %}
-
 {% block content %}
 <div class="page">
-  <h1 class="page-title">Municipal admin dashboard</h1>
-  <p class="page-subtitle">
-    Ranking · allocation · fleet · delivery monitoring —
-    <strong>simulated</strong> Mangaluru data, not live municipal records.
-  </p>
+ <div class="console">
+  <nav class="rail" aria-label="Dashboard sections">
+    <div class="rail-title">Sections</div>
+    <a href="#card-map" class="on">Live map</a>
+    <a href="#card-board">Requests</a>
+    <a href="#card-allocate">Allocate</a>
+    <a href="#card-fleet">Fleet</a>
+    <a href="#card-deliveries">Deliveries</a>
+    <a href="#card-operators">Drivers</a>
+    <a href="#card-audit">Activity</a>
+    <a href="#card-report">Reports</a>
+  </nav>
+  <div>
+  <div class="row" style="justify-content:space-between;align-items:flex-end;margin-bottom:var(--space-4)">
+    <div>
+      <h1 class="page-title">Operations</h1>
+      <p class="page-subtitle mb-0">Who needs water most, where the tankers are, and what's on the road right now.</p>
+    </div>
+    <button class="btn btn-primary" id="btn-auto-top" type="button">Auto-allocate tankers</button>
+  </div>
 
-  <!-- Page-level alerts (allocation results, API errors) -->
   <div id="page-alert" class="hidden" role="alert"></div>
 
-  <!-- ===== Stats row ===== -->
-  <div class="grid grid-3 mb-4" id="stats-row">
-    <div class="card">
-      <div class="stat-value" data-stat="requests_total">—</div>
-      <div class="stat-label">Total requests</div>
+  <div class="strip mb-4" id="stats-row" aria-label="Today at a glance">
+    <div class="alarm"><div class="stat-value" data-stat="pending">—</div><div class="stat-label">Waiting for a tanker</div></div>
+    <div><div class="stat-value" data-stat="active_deliveries">—</div><div class="stat-label">Deliveries on the road</div></div>
+    <div><div class="stat-value" data-stat="fleet_available">—</div><div class="stat-label">Tankers free</div></div>
+    <div><div class="stat-value" data-stat="fulfilled">—</div><div class="stat-label">Requests fulfilled</div></div>
+    <div><div class="stat-value" data-stat="litres_delivered">—</div><div class="stat-label">Litres delivered</div></div>
+    <div><div class="stat-value" data-stat="requests_total">—</div><div class="stat-label">Requests in total</div></div>
+  </div>
+
+  <!-- ===== Live map ===== -->
+  <div class="card mb-4" id="card-map">
+    <div class="card-title">
+      Live map
+      <span class="badge badge-blue">updates every 20 s</span>
     </div>
-    <div class="card">
-      <div class="stat-value" data-stat="pending">—</div>
-      <div class="stat-label">Pending allocation</div>
+    <div class="map-toolbar">
+      <label for="move-target" class="small">Correct a location:</label>
+      <select class="input" id="move-target" style="max-width:280px">
+        <option value="">— pick a locality or tanker base —</option>
+      </select>
+      <span class="small muted" id="move-hint"></span>
     </div>
-    <div class="card">
-      <div class="stat-value" data-stat="active_deliveries">—</div>
-      <div class="stat-label">Active deliveries</div>
-    </div>
-    <div class="card">
-      <div class="stat-value" data-stat="fulfilled">—</div>
-      <div class="stat-label">Requests fulfilled</div>
-    </div>
-    <div class="card">
-      <div class="stat-value" data-stat="fleet_available">—</div>
-      <div class="stat-label">Tankers available</div>
-    </div>
-    <div class="card">
-      <div class="stat-value" data-stat="litres_delivered">—</div>
-      <div class="stat-label">Litres delivered</div>
+    <div id="admin-map" class="map map-tall" role="application" aria-label="Live operations map"></div>
+    <div class="map-legend">
+      <span><i style="background:#c2362d"></i>Priority 15+</span>
+      <span><i style="background:#d9661f"></i>10–15</span>
+      <span><i style="background:#e0a100"></i>6–10</span>
+      <span><i style="background:#2c7a52"></i>under 6</span>
+      <span><i style="background:#f5b400;outline:2px solid #0b2538"></i>Tanker, live GPS</span>
+      <span><i style="background:#0b2538"></i>Tanker at base</span>
+      <span><i style="background:#0a6e7a"></i>Route</span>
     </div>
   </div>
 
   <!-- ===== Ranked request board (max heap order) ===== -->
   <div class="card mb-4" id="card-board">
     <div class="card-title">
-      Ranked request board
-      <span class="badge badge-blue">max heap · priority desc</span>
+      Requests by urgency
+      <span class="badge badge-blue">max-heap order</span>
+      <label class="small muted" style="margin-left:auto;font-weight:400"><input type="checkbox" id="board-closed"> Show fulfilled and cancelled</label>
     </div>
     <div class="state" id="board-state">
       <div class="spinner"></div>
@@ -65,8 +83,8 @@
       <table class="data">
         <thead>
           <tr>
-            <th>#</th><th>Req</th><th>Locality</th><th>Volume</th>
-            <th>Wait</th><th>Severity</th><th>Score</th><th>Status</th>
+            <th>Rank</th><th>Request</th><th>Locality</th><th>Needs</th>
+            <th>Waiting</th><th>Severity</th><th>Priority</th><th>Status</th>
             <th></th>
           </tr>
         </thead>
@@ -75,12 +93,12 @@
     </div>
   </div>
 
-  <div class="grid grid-2 mb-4">
+  <div class="grid mb-4" style="grid-template-columns:minmax(0,2fr) minmax(0,3fr)" id="queue-fleet">
     <!-- ===== FIFO intake queue ===== -->
     <div class="card" id="card-queue">
       <div class="card-title">
-        Intake queue
-        <span class="badge badge-yellow">FIFO · arrival order</span>
+        Arrival queue
+        <span class="badge badge-yellow">FIFO, oldest first</span>
       </div>
       <div class="state" id="queue-state">
         <div class="spinner"></div>
@@ -100,7 +118,38 @@
     <div class="card" id="card-fleet">
       <div class="card-title">
         Fleet
-        <span class="badge badge-green">3 tankers</span>
+        <span class="badge badge-green" id="fleet-count">tankers</span>
+        <button class="btn btn-secondary btn-sm" id="btn-add-tanker" type="button"
+                style="margin-left:auto">+ Add tanker</button>
+      </div>
+      <div class="card hidden" id="card-add-tanker" style="margin-bottom:var(--space-3);box-shadow:none;">
+        <div class="grid grid-2" style="gap:var(--space-3)">
+          <div class="field mb-0">
+            <label for="tanker-reg">Registration no.</label>
+            <input class="input" id="tanker-reg" placeholder="KA-19-AB-1234" maxlength="20">
+            <div class="field-error" id="tanker-reg-error"></div>
+          </div>
+          <div class="field mb-0">
+            <label for="tanker-capacity">Capacity (L)</label>
+            <input class="input" id="tanker-capacity" type="number" min="100" max="50000" step="100" placeholder="6000">
+            <div class="field-error" id="tanker-capacity-error"></div>
+          </div>
+          <div class="field mb-0">
+            <label for="tanker-driver">Driver name (optional)</label>
+            <input class="input" id="tanker-driver" maxlength="80">
+          </div>
+          <div class="field mb-0">
+            <label for="tanker-operator">Operator account (optional)</label>
+            <select class="input" id="tanker-operator"><option value="">— none —</option></select>
+          </div>
+        </div>
+        <input type="hidden" id="tanker-base" value="depot">
+        <p class="small muted">The tanker starts at the depot; move its base on the live map if needed.</p>
+        <div class="field-error" id="tanker-save-error"></div>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" id="btn-save-tanker" type="button">Save tanker</button>
+          <button class="btn btn-ghost btn-sm" id="btn-cancel-tanker" type="button">Cancel</button>
+        </div>
       </div>
       <div id="fleet-alert" class="hidden" role="alert"></div>
       <div class="state" id="fleet-state">
@@ -110,7 +159,7 @@
       <div class="table-wrap hidden" id="fleet-table">
         <table class="data">
           <thead>
-            <tr><th>Tanker</th><th>Capacity</th><th>Driver</th><th>Status</th></tr>
+            <tr><th>Tanker</th><th>Capacity</th><th>Driver account</th><th>Status</th></tr>
           </thead>
           <tbody id="fleet-body"></tbody>
         </table>
@@ -122,15 +171,15 @@
   <div class="card mb-4" id="card-allocate">
     <div class="card-title">
       Allocate tankers
-      <span class="badge badge-blue">greedy · Dijkstra route</span>
+      <span class="badge badge-blue">best fit, truck routing</span>
     </div>
     <div class="grid grid-2">
       <!-- Auto -->
       <div>
         <p class="muted mb-3">
-          Auto: greedy first-fit decreasing over the ranked board —
-          largest available tanker to the most urgent request. Partial
-          fulfilment is recorded explicitly (covered vs pending litres).
+          Auto: walks the ranked board, giving each request the smallest
+          available tanker that covers it (nearest one on ties) and computing
+          the truck route. Partial fulfilment is recorded explicitly.
         </p>
         <button class="btn btn-primary" id="btn-auto" type="button">
           Auto-allocate now
@@ -164,8 +213,8 @@
   <!-- ===== Active delivery monitor ===== -->
   <div class="card mb-4" id="card-deliveries">
     <div class="card-title">
-      Delivery monitor
-      <span class="badge badge-blue">active + recent</span>
+      Deliveries
+      <span class="badge badge-blue">newest first</span>
     </div>
     <div class="state" id="deliveries-state">
       <div class="spinner"></div>
@@ -175,9 +224,9 @@
       <table class="data">
         <thead>
           <tr>
-            <th>Del</th><th>Req</th><th>Tanker</th><th>Planned</th>
-            <th>Allocated</th><th>Route</th><th>Status</th><th>Assigned</th>
-            <th>Delivered</th>
+            <th>Delivery</th><th>Request</th><th>Tanker</th><th>Needed</th>
+            <th>Sent</th><th>Route</th><th>Status</th><th>Assigned</th>
+            <th>Delivered</th><th></th>
           </tr>
         </thead>
         <tbody id="deliveries-body"></tbody>
@@ -185,11 +234,54 @@
     </div>
   </div>
 
+  <!-- ===== Operators ===== -->
+  <div class="card mb-4" id="card-operators">
+    <div class="card-title">
+      Drivers
+      <span class="badge badge-blue">operator accounts</span>
+    </div>
+    <div id="ops-alert" class="hidden" role="alert"></div>
+    <form class="row mb-3" id="op-form" autocomplete="off">
+      <input class="input" id="op-full_name" placeholder="Full name" required style="max-width:180px">
+      <input class="input" id="op-username" placeholder="Username" required style="max-width:150px">
+      <input class="input" id="op-password" type="password" placeholder="Password (8+)" required style="max-width:150px" autocomplete="new-password">
+      <input class="input" id="op-phone" placeholder="Mobile (optional)" style="max-width:150px">
+      <button class="btn btn-primary btn-sm" type="submit">Add operator</button>
+    </form>
+    <div class="state" id="ops-state"><div class="spinner"></div><div class="state-title">Loading operators…</div></div>
+    <div class="table-wrap hidden" id="ops-table">
+      <table class="data">
+        <thead><tr><th>Name</th><th>Username</th><th>Mobile</th><th>Status</th><th></th></tr></thead>
+        <tbody id="ops-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== Audit trail (linked list) ===== -->
+  <div class="card mb-4" id="card-audit">
+    <div class="card-title">
+      Activity
+      <span class="badge badge-yellow">append-only log</span>
+    </div>
+    <div class="state" id="audit-state">
+      <div class="spinner"></div>
+      <div class="state-title">Loading audit trail…</div>
+    </div>
+    <div class="table-wrap hidden" id="audit-table">
+      <table class="data">
+        <thead>
+          <tr><th>Time</th><th>Event</th><th>Req</th><th>Detail</th></tr>
+        </thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </div>
+  </div>
+
   <!-- ===== CSV report ===== -->
   <div class="card" id="card-report">
     <div class="card-title">
-      Report export
-      <span class="badge badge-green">CSV</span>
+      Reports
+      <span class="badge badge-green">CSV download</span>
     </div>
     <p class="muted mb-3">
       Downloads <span class="mono">aquapriority-report.csv</span> with the
@@ -213,6 +305,8 @@
     </div>
     <div class="field-error" id="report-error"></div>
   </div>
+  </div>
+ </div>
 </div>
 {% endblock %}
 

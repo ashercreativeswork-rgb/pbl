@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Emergency water tankers{% endblock %}
+
+{% block head %}
+<style>
+  .hero { background: var(--ink); color: #fff; overflow: hidden; }
+  .hero-inner {
+    max-width: var(--max-width); margin: 0 auto; padding: 72px var(--space-5) 88px;
+    display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 56px; align-items: center;
+  }
+  .hero h1 { color: #fff; font-size: clamp(2.3rem, 5vw, var(--fs-4xl)); line-height: 1.04; letter-spacing: -0.025em; margin-bottom: 20px; max-width: 14ch; }
+  .hero p { color: #c4d4de; font-size: var(--fs-lg); line-height: 1.5; max-width: 34ch; margin: 0 0 32px; }
+  .hero .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+  .hero .btn-ghost { color: #fff; border-color: rgba(255,255,255,.4); }
+  .hero .btn-ghost:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .hero small { display: block; margin-top: 18px; color: #8fa8b8; font-size: var(--fs-sm); }
+
+  /* Route illustration: a tanker drives from the depot to a house */
+  .scene { width: 100%; height: auto; display: block; }
+  .scene .streets path { stroke: #23465d; stroke-width: 10; fill: none; stroke-linecap: round; }
+  .scene .route { stroke: var(--tanker); stroke-width: 5; fill: none; stroke-linecap: round; stroke-linejoin: round;
+    stroke-dasharray: 500; stroke-dashoffset: 500; animation: draw 2.4s .3s ease-out forwards; }
+  .scene .truck { offset-path: path("M60 300 L60 200 L200 200 L200 110 L292 110"); offset-rotate: 0deg;
+    offset-distance: 0%; animation: drive 2.4s .3s ease-out forwards; }
+  .scene .home { animation: arrive .5s 2.6s ease-out both; }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes drive { to { offset-distance: 100%; } }
+  @keyframes arrive { from { opacity: .35; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) {
+    .scene .route { stroke-dashoffset: 0; animation: none; }
+    .scene .truck { offset-distance: 100%; animation: none; }
+  }
+
+  .band { max-width: var(--max-width); margin: 0 auto; padding: 72px var(--space-5); }
+  .band h2 { font-size: var(--fs-2xl); margin-bottom: 12px; }
+  .band > p { color: var(--muted); max-width: 60ch; margin: 0 0 36px; font-size: var(--fs-lg); }
+  .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; counter-reset: s; border-top: 2px solid var(--ink); }
+  .steps li { list-style: none; padding: 24px 28px 8px 0; counter-increment: s; }
+  .steps li::before { content: counter(s); display: inline-grid; place-items: center; width: 34px; height: 34px;
+    border-radius: 50%; background: var(--tanker); color: var(--ink); font-weight: 800; margin-bottom: 14px; }
+  .steps h3 { font-size: var(--fs-lg); margin-bottom: 6px; }
+  .steps p { color: var(--ink-soft); margin: 0; max-width: 32ch; }
+  .steps { padding: 0; margin: 0; }
+
+  .who { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; }
+  .factors { border-top: 1px solid var(--line); margin: 0; padding: 0; }
+  .factors div { display: grid; grid-template-columns: 1fr auto; column-gap: 16px; row-gap: 2px; align-items: start; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .factors dt { font-weight: 700; }
+  .factors dd { margin: 0; color: var(--muted); font-size: var(--fs-sm); grid-column: 1; }
+  .factors .w { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+  .staff { background: var(--panel); border-top: 1px solid var(--line); }
+  .staff .band { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; padding-top: 40px; padding-bottom: 40px; }
+  .staff h2 { font-size: var(--fs-xl); margin: 0 0 4px; }
+  .staff p { margin: 0; color: var(--muted); }
+
+  @media (max-width: 860px) {
+    .hero-inner, .who { grid-template-columns: 1fr; gap: 36px; }
+    .hero-inner { padding: 48px var(--space-4) 56px; }
+    .steps { grid-template-columns: 1fr; }
+    .band { padding: 48px var(--space-4); }
+  }
+</style>
+{% endblock %}
+
+{% block nav %}
+  <a href="{{ url_for('auth.login') }}">Sign in</a>
+  <a href="{{ url_for('auth.register') }}" class="btn btn-primary btn-sm">Create account</a>
+{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <div class="hero-inner">
+    <div>
+      <h1>No water at home? Request a tanker.</h1>
+      <p>Mark your home on the map. Homes that have waited longest, have the least water left, or have sick or elderly people are served first, and you can watch the tanker come to you.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="{{ url_for('auth.register') }}">Report a water shortage</a>
+        <a class="btn btn-ghost" href="{{ url_for('auth.login') }}">Sign in</a>
+      </div>
+      <small>Free to use. Your mobile number is optional and only used for delivery updates.</small>
+    </div>
+    <svg class="scene" viewBox="0 0 400 340" role="img" aria-label="A water tanker driving from the depot to a home">
+      <g class="streets">
+        <path d="M20 300 H380"/><path d="M20 200 H380"/><path d="M20 110 H380"/>
+        <path d="M60 20 V320"/><path d="M200 20 V320"/><path d="M330 20 V320"/>
+      </g>
+      <path class="route" d="M60 300 L60 200 L200 200 L200 110 L300 110"/>
+      <g transform="translate(60 300)">
+        <rect x="-16" y="-14" width="32" height="28" rx="5" fill="#fff"/>
+        <text x="0" y="5" text-anchor="middle" font-size="14" font-weight="800" fill="#0b2538">D</text>
+      </g>
+      <g class="home" transform="translate(330 110)">
+        <circle r="26" fill="#f5b400" opacity=".18"/>
+        <path d="M-13 3 L0 -11 L13 3 V14 H-13 Z" fill="#fff"/>
+        <rect x="-4" y="5" width="8" height="9" fill="#0b2538"/>
+      </g>
+      <g class="truck">
+        <g transform="translate(-17 -11)">
+          <rect x="0" y="2" width="24" height="16" rx="6" fill="#f5b400" stroke="#0b2538" stroke-width="2"/>
+          <rect x="24" y="6" width="10" height="12" rx="2" fill="#fff" stroke="#0b2538" stroke-width="2"/>
+          <circle cx="8" cy="20" r="3.5" fill="#0b2538"/><circle cx="28" cy="20" r="3.5" fill="#0b2538"/>
+        </g>
+      </g>
+    </svg>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="how">
+  <h2 id="how">How it works</h2>
+  <p>Three steps from an empty tank to a delivery confirmed at your door.</p>
+  <ol class="steps">
+    <li><h3>Report</h3><p>Pin your home on the map and tell us how many people live there and how much water is left.</p></li>
+    <li><h3>Get in the queue</h3><p>Your request is ranked against every other in the city. Your place updates as time passes.</p></li>
+    <li><h3>Track the tanker</h3><p>When a tanker is sent, see it move on the map with a live arrival time. Get an SMS if you added a number.</p></li>
+  </ol>
+</section>
+
+<section class="band" aria-labelledby="first" style="padding-top:0">
+  <div class="who">
+    <div>
+      <h2 id="first">Who is served first</h2>
+      <p class="muted" style="font-size:var(--fs-md);max-width:44ch">Tankers are limited, so every request gets an urgency score. The same rules apply to everyone, and the score rises the longer you wait, so nobody is left behind.</p>
+    </div>
+    <dl class="factors">
+      <div><dt>Days without supply</dt><dd>The biggest factor. Seven days or more counts as the most urgent.</dd><span class="w"><span class="gauge lvl-4" style="--fill:90%"></span></span></div>
+      <div><dt>Water left in storage</dt><dd>An empty tank counts more than a half-full one.</dd><span class="w"><span class="gauge lvl-3" style="--fill:70%"></span></span></div>
+      <div><dt>People at risk</dt><dd>Medical needs, hospitals and care homes, the elderly and young children.</dd><span class="w"><span class="gauge lvl-2" style="--fill:45%"></span></span></div>
+      <div><dt>Time waiting</dt><dd>Your score keeps growing every hour until a tanker is assigned.</dd><span class="w"><span class="gauge lvl-1" style="--fill:30%"></span></span></div>
+    </dl>
+  </div>
+</section>
+
+<section class="staff">
+  <div class="band">
+    <div>
+      <h2>Tanker drivers and water office staff</h2>
+      <p>Sign in with the account your administrator created for you.</p>
+    </div>
+    <a class="btn btn-secondary" href="{{ url_for('auth.login') }}">Staff sign in</a>
+  </div>
+</section>
+{% endblock %}

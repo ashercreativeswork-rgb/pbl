@@ -7,8 +7,13 @@ Why this structure fits this operation:
     exact-timestamp lookup and efficient pruned in-order range queries
     (``search_range(start, end)``) that return records sorted ascending by
     timestamp without scanning records outside ``[start, end]``.
-    (Note: an unbalanced tree degrades to a list — O(K) worst case on sorted
-    inserts — an acknowledged limitation of a standard unbalanced BST.)
+
+    Deliveries arrive in time order, which is the WORST case for a plain BST
+    (every insert goes right, so the tree becomes a linked list with O(K)
+    height). This tree is therefore AVL self-balancing: after each insert it
+    rotates nodes so the two subtrees of every node differ in height by at
+    most 1, which keeps height <= ~1.44 log2(K) and makes insert/search
+    O(log K) worst case, and range queries O(log K + R).
 
 Owned by: Suhan (W2). Implements SIGNATURES.md §7.
 Pure Python — no Flask, no SQLite imports.
@@ -20,7 +25,7 @@ from __future__ import annotations
 class _BSTNode:
     """Internal BST node keyed by ISO timestamp; stores a list for duplicates."""
 
-    __slots__ = ("timestamp", "records", "left", "right")
+    __slots__ = ("timestamp", "records", "left", "right", "height")
 
     def __init__(self, timestamp: str, record: dict) -> None:
         self.timestamp: str = timestamp
@@ -28,14 +33,55 @@ class _BSTNode:
         self.records: list[dict] = [record]
         self.left: _BSTNode | None = None
         self.right: _BSTNode | None = None
+        self.height: int = 1
+
+
+def _h(node: "_BSTNode | None") -> int:
+    return node.height if node is not None else 0
+
+
+def _fix_height(node: _BSTNode) -> None:
+    node.height = 1 + max(_h(node.left), _h(node.right))
+
+
+def _rotate_right(y: _BSTNode) -> _BSTNode:
+    x = y.left
+    y.left = x.right
+    x.right = y
+    _fix_height(y)
+    _fix_height(x)
+    return x
+
+
+def _rotate_left(x: _BSTNode) -> _BSTNode:
+    y = x.right
+    x.right = y.left
+    y.left = x
+    _fix_height(x)
+    _fix_height(y)
+    return y
+
+
+def _rebalance(node: _BSTNode) -> _BSTNode:
+    """Restore the AVL property at ``node`` with at most two rotations."""
+    _fix_height(node)
+    balance = _h(node.left) - _h(node.right)
+    if balance > 1:                                   # left-heavy
+        if _h(node.left.left) < _h(node.left.right):  # left-right case
+            node.left = _rotate_left(node.left)
+        return _rotate_right(node)
+    if balance < -1:                                  # right-heavy
+        if _h(node.right.right) < _h(node.right.left):  # right-left case
+            node.right = _rotate_right(node.right)
+        return _rotate_left(node)
+    return node
 
 
 class HistoryBST:
-    """Unbalanced BST keyed by ISO timestamp string (lexicographic == chronological).
+    """AVL-balanced BST keyed by ISO timestamp string (lexicographic == chronological).
 
-    Note: an unbalanced tree degrades to a list (O(K) height on strictly
-    sorted inserts) — acknowledged limitation. Iterative traversal is used
-    so deep skewed trees do not hit Python's recursion limit.
+    Self-balancing keeps the height O(log K) even though records are
+    inserted in chronological (already sorted) order.
     """
 
     def __init__(self) -> None:
@@ -44,35 +90,44 @@ class HistoryBST:
         self._count: int = 0
 
     def insert(self, timestamp: str, record: dict) -> None:
-        """Insert ``(timestamp, record)`` into the BST in O(log K) average time.
+        """Insert ``(timestamp, record)`` in O(log K) worst-case time.
 
         Duplicate timestamps are appended to the matching node's record list so
-        no historical record is overwritten.
+        no historical record is overwritten. After insertion, nodes on the
+        path back to the root are rebalanced with AVL rotations.
         Why BST: maintains chronological ordering dynamically for range scans.
         """
-        if self._root is None:
-            self._root = _BSTNode(timestamp, record)
-            self._count += 1
-            return
-
+        # Walk down, remembering the path so we can rebalance bottom-up
+        # without recursion.
+        path: list[tuple[_BSTNode, str]] = []
         current = self._root
-        while True:
+        while current is not None:
             if timestamp < current.timestamp:
-                if current.left is None:
-                    current.left = _BSTNode(timestamp, record)
-                    break
+                path.append((current, "L"))
                 current = current.left
             elif timestamp > current.timestamp:
-                if current.right is None:
-                    current.right = _BSTNode(timestamp, record)
-                    break
+                path.append((current, "R"))
                 current = current.right
             else:
-                # Duplicate timestamp: retain all records in insertion order.
-                current.records.append(record)
-                break
+                current.records.append(record)  # duplicate: no shape change
+                self._count += 1
+                return
 
+        child = _BSTNode(timestamp, record)
         self._count += 1
+        # Re-link and rebalance every ancestor, deepest first.
+        while path:
+            parent, side = path.pop()
+            if side == "L":
+                parent.left = child
+            else:
+                parent.right = child
+            child = _rebalance(parent)
+        self._root = child
+
+    def height(self) -> int:
+        """Tree height (0 when empty) — O(1); stays O(log K) thanks to AVL."""
+        return _h(self._root)
 
     def search(self, timestamp: str) -> dict | None:
         """Return the record at ``timestamp``, or None if not found (O(log K) avg).

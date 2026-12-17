@@ -2,47 +2,59 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>{% block title %}AquaPriority{% endblock %} · AquaPriority</title>
+  <meta name="description" content="Request an emergency water tanker in Mangaluru and follow it live on the map.">
+  <meta name="theme-color" content="#0b2538">
+  <link rel="icon" href="{{ url_for('static', filename='img/icon.svg') }}" type="image/svg+xml">
+  <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
+  <link rel="preload" href="{{ url_for('static', filename='fonts/atkinson-next-var.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/maps.css') }}">
   {% block head %}{% endblock %}
 </head>
 <body>
-  <!-- ===== Bright blue header (shared by all portals) ===== -->
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="app-header">
-    <div class="brand">
-      AquaPriority
-      <span class="brand-sub">Smart Emergency Water Distribution · Mangaluru (simulated)</span>
-    </div>
-    <nav>
+    <a class="brand" href="/" aria-label="AquaPriority home">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 2.5C16 2.5 5.5 14.2 5.5 20.6A10.5 10.5 0 0 0 26.5 20.6C26.5 14.2 16 2.5 16 2.5Z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M7.2 20.2h17.6a8.8 8.8 0 0 1-17.6 0Z" fill="#f5b400"/>
+      </svg>
+      <span>AquaPriority<span class="brand-sub">Emergency water · Mangaluru</span></span>
+    </a>
+    <nav aria-label="Main">
       {% block nav %}
       <a href="{{ url_for('auth.login') }}">Sign in</a>
       {% endblock %}
     </nav>
   </header>
 
-  <!-- ===== Flash / alert messages ===== -->
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% if messages %}
       <div class="page" style="padding-bottom:0;">
         {% for category, message in messages %}
-          <div class="alert alert-{{ category }}">{{ message }}</div>
+          <div class="alert alert-{{ category }}" role="status">{{ message }}</div>
         {% endfor %}
       </div>
     {% endif %}
   {% endwith %}
 
-  <!-- ===== Main content ===== -->
-  <main>
+  <main id="main">
     {% block content %}{% endblock %}
   </main>
 
-  <!-- ===== Footer ===== -->
   <footer class="app-footer">
-    AquaPriority prototype · Simulated Mangaluru data — not live municipal records ·
-    Course-level PBL, Dept. of ICBS, St Joseph Engineering College
+    <span>AquaPriority — emergency water tankers for Mangaluru</span>
+    <span>Maps &amp; routes © <a href="https://www.openstreetmap.org/copyright" rel="noopener">OpenStreetMap</a> contributors</span>
   </footer>
 
+  <script>window.AQUA_MAP = {{ map_config | tojson }};</script>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script src="{{ url_for('static', filename='js/maps.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

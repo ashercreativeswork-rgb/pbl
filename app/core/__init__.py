@@ -11,7 +11,7 @@ Re-exports the two things other workstreams import from W1's core:
 """
 from app.core.severity import VULNERABILITY_WEIGHTS, derive_severity
 from app.core.seed import DEMO_PASSWORD, DEMO_USERS, LOCALITIES, ROAD_GRAPH, \
-    TANKERS, seed_db
+    TANKERS, build_road_graph, seed_db
 
 __all__ = [
     "DEMO_PASSWORD",
@@ -19,6 +19,7 @@ __all__ = [
     "LOCALITIES",
     "ROAD_GRAPH",
     "TANKERS",
+    "build_road_graph",
     "VULNERABILITY_WEIGHTS",
     "derive_severity",
     "seed_db",

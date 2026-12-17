@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Register{% endblock %}
 
+{% block nav %}<a href="{{ url_for('auth.login') }}">Sign in</a>{% endblock %}
+
 {% block content %}
-<div class="page" style="max-width: 480px;">
-  <div class="card">
-    <h1 class="page-title">Create your account</h1>
-    <p class="muted mb-4">Resident self-registration — operator &amp; admin accounts are provisioned by the municipality.</p>
+<div class="auth">
+  <div class="card" style="max-width:480px">
+    <h1>Create your account</h1>
+    <p class="muted mb-4">So you can request water and follow your tanker. Driver and staff accounts are created by the water office.</p>
 
     <form id="register-form" method="post" action="{{ url_for('auth.register') }}" novalidate>
       <div class="field">
@@ -39,14 +41,17 @@
         </select>
         <div class="field-error" id="err-locality"></div>
       </div>
-
-      <input type="hidden" name="role" value="resident">
-      <div class="alert alert-info small">
-        Account type: <strong>Resident</strong> — you can submit water requests and track deliveries.
+      <div class="field">
+        <label for="phone">Mobile number <span class="muted">(optional, for SMS updates)</span></label>
+        <input class="input" type="tel" id="phone" name="phone" inputmode="tel"
+               autocomplete="tel" placeholder="e.g. 98450 12345">
+        <div class="field-error" id="err-phone"></div>
       </div>
 
+      <input type="hidden" name="role" value="resident">
+
       <div class="field-error" id="err-form" style="min-height:0;"></div>
-      <button class="btn btn-primary" type="submit" style="width:100%;">Create account</button>
+      <button class="btn btn-primary btn-block" type="submit">Create account</button>
     </form>
 
     <p class="muted small mb-0" style="margin-top:16px;">
@@ -60,7 +65,7 @@
 <script>
 (function () {
   var form = document.getElementById("register-form");
-  var FIELDS = ["full_name", "username", "password", "locality", "form"];
+  var FIELDS = ["full_name", "username", "password", "locality", "phone", "form"];
 
   function showError(field, msg) {
     var el = document.getElementById("err-" + field);
@@ -82,6 +87,7 @@
       username: form.elements.username.value.trim(),
       password: form.elements.password.value,
       locality: form.elements.locality.value,
+      phone: form.elements.phone.value.trim(),
       role: form.elements.role.value
     };
 

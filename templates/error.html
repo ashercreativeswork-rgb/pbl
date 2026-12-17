@@ -1,12 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Error {{ code }}{% endblock %}
+{% block title %}{{ code }}{% endblock %}
 
 {% block content %}
-<div class="page" style="max-width: 480px;">
+<div class="auth">
   <div class="card">
-    <h1 class="page-title">{{ code }}</h1>
+    <p class="muted mb-2">Error {{ code }}</p>
+    <h1>{% if code == 404 %}This page doesn't exist{% elif code == 403 %}You can't open this page{% elif code == 401 %}Please sign in{% else %}Something went wrong{% endif %}</h1>
     <p class="muted mb-4">{{ message }}</p>
-    <a class="btn btn-secondary" href="{{ url_for('auth.login') }}">Back to sign in</a>
+    {% if g.user %}<a class="btn btn-primary" href="/">Go to your dashboard</a>
+    {% else %}<a class="btn btn-primary" href="{{ url_for('auth.login') }}">Sign in</a>{% endif %}
   </div>
 </div>
 {% endblock %}

@@ -196,11 +196,19 @@ class PriorityHeap:
     def to_sorted_list(self) -> list[dict]:
         """Return all requests in descending priority order without mutating the heap.
 
-        Why sort a snapshot: preserves exact heap tie-breaking while leaving
-        the live heap intact for subsequent extractions.
+        Why heap extraction: repeatedly calling extract_max on a COPY of the
+        heap is heapsort, O(N log N) — it shows the exact order dispatch would
+        pop requests in, using the same tie-break, while the live heap stays
+        intact.
         """
-        ordered = sorted(self._heap, key=lambda item: item.key, reverse=True)
-        return [item.request for item in ordered]
+        clone = PriorityHeap()
+        clone._heap = list(self._heap)
+        clone._id_to_index = dict(self._id_to_index)
+        clone._seq = self._seq
+        ordered: list[dict] = []
+        while clone._heap:
+            ordered.append(clone.extract_max())
+        return ordered
 
     def __len__(self) -> int:
         """Return the number of requests currently in the heap (O(1))."""

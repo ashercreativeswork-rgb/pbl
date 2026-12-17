@@ -228,8 +228,7 @@ class TestAdminCSVExport:
         content = resp.get_data(as_text=True)
         lines = content.strip().split('\n')
         header = lines[0].strip()
-        expected = ('request_id,locality,priority_score,status,tanker,'
-                    'planned_l,allocated_l,actual_l,route_km,assigned_at,delivered_at')
+        expected = 'request_id,locality,address,lat,lng,priority_score,status,tanker,delivery_status,planned_l,allocated_l,actual_l,route_km,route_min,assigned_at,delivered_at'
         assert header == expected
 
     def test_export_csv_date_filter(self, admin_client):

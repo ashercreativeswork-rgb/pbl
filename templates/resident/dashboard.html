@@ -68,7 +68,7 @@
     border-radius: var(--radius-sm);
     padding: var(--space-3);
   }
-  .detail-kv .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--text-muted); }
+  .detail-kv .k { font-size: var(--fs-sm); color: var(--muted); }
   .detail-kv .v { font-size: 15px; font-weight: 700; color: var(--text-dark-blue); margin-top: 2px; }
   .filter-bar { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
   .filter-btn.active {
@@ -91,16 +91,12 @@
 {% endblock %}
 
 {% block nav %}
-  <a href="#request-form-card" class="active">Dashboard</a>
-  <a href="#active-requests-card">Track Requests</a>
+  <a href="#request-form-card" class="active">Report</a>
+  <a href="#active-requests-card">My requests</a>
   <a href="#history-card">History</a>
-  <span class="badge badge-blue" style="align-self:center;">
-    {{ user.username if user else 'resident-demo' }}
-  </span>
+  <span class="who">{{ user.full_name if user else '' }}</span>
   <form method="post" action="/logout" style="display:inline;margin:0;">
-    <button type="submit" class="btn btn-ghost btn-sm" style="color:#fff;border-color:rgba(255,255,255,0.45);">
-      Sign out
-    </button>
+    <button type="submit" class="btn btn-ghost btn-sm">Sign out</button>
   </form>
 {% endblock %}
 
@@ -108,52 +104,55 @@
 <div class="page">
   <div class="row" style="justify-content:space-between;align-items:flex-end;margin-bottom:var(--space-4);">
     <div>
-      <h1 class="page-title">Resident Water Shortage Portal</h1>
+      <h1 class="page-title">Hello{% if user %}, {{ user.full_name.split()[0] }}{% endif %}</h1>
       <p class="page-subtitle mb-0">
-        Submit shortage requests, check your live priority rank, and track tanker dispatch across simulated Mangaluru wards.
+        Report a water shortage, see your priority, and follow your tanker live on the map.
       </p>
     </div>
-    <button type="button" id="refresh-all-btn" class="btn btn-secondary btn-sm">Refresh Data</button>
+    <button type="button" id="refresh-all-btn" class="btn btn-ghost btn-sm">Refresh</button>
   </div>
 
-  <!-- Summary stats -->
-  <section class="stats-grid" aria-label="Request summary">
-    <div class="card">
-      <div class="stat-value" id="stat-total">—</div>
-      <div class="stat-label">Total Requests</div>
-    </div>
-    <div class="card">
-      <div class="stat-value" id="stat-active">—</div>
-      <div class="stat-label">Active / In Progress</div>
-    </div>
-    <div class="card">
-      <div class="stat-value" id="stat-best-rank">—</div>
-      <div class="stat-label">Top Priority Rank</div>
-    </div>
-    <div class="card">
-      <div class="stat-value" id="stat-fulfilled">—</div>
-      <div class="stat-label">Fulfilled Deliveries</div>
-    </div>
+  <section class="strip mb-4" aria-label="Your requests at a glance">
+    <div><div class="stat-value" id="stat-active">—</div><div class="stat-label">Open requests</div></div>
+    <div><div class="stat-value" id="stat-best-rank">—</div><div class="stat-label">Best place in the queue</div></div>
+    <div><div class="stat-value" id="stat-fulfilled">—</div><div class="stat-label">Deliveries received</div></div>
+    <div><div class="stat-value" id="stat-total">—</div><div class="stat-label">Requests made</div></div>
   </section>
 
   <!-- Main two-column workspace: Shortage form + Active tracker -->
   <div class="portal-layout mb-4">
     <!-- Shortage Request Form -->
     <section class="card" id="request-form-card" aria-labelledby="form-heading">
-      <h2 class="card-title" id="form-heading">Report Water Shortage</h2>
+      <h2 class="card-title" id="form-heading">Report a water shortage</h2>
       <p class="muted mt-0 mb-4">
-        New submissions enter the FIFO intake queue and are scored in the emergency priority heap.
+        Requests are ranked by urgency: days without water, storage left, vulnerable people and waiting time.
       </p>
 
       <div id="form-alert" class="alert hidden" role="status" aria-live="polite"></div>
 
       <form id="shortage-form" novalidate aria-labelledby="form-heading">
         <div class="field">
-          <label for="locality">Locality (Mangaluru Ward) <span aria-hidden="true">*</span></label>
-          <select class="input" id="locality" name="locality" required data-error="err-locality">
-            <option value="">Select a locality...</option>
+          <label for="loc-search">Delivery location <span aria-hidden="true">*</span></label>
+          <div class="map-toolbar">
+            <input class="input" type="search" id="loc-search" placeholder="Search a street, building or landmark"
+                   autocomplete="off" aria-describedby="loc-hint">
+            <button type="button" class="btn btn-secondary btn-sm" id="loc-search-btn">Search</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="loc-gps-btn">Use my location</button>
+          </div>
+          <ul class="map-results hidden" id="loc-results" role="listbox" aria-label="Search results"></ul>
+          <div id="loc-map" class="map map-sm" role="application" aria-label="Map: tap to set the delivery point"></div>
+          <p class="map-hint" id="loc-hint">Tap the map (or drag the pin) to mark exactly where the tanker should stop.</p>
+          <p class="small mb-0" id="loc-selected" aria-live="polite"></p>
+          <div class="field-error" id="err-lat"></div>
+        </div>
+
+        <div class="field">
+          <label for="locality">Locality (ward)</label>
+          <select class="input" id="locality" name="locality" data-error="err-locality">
+            <option value="">Detect from map pin</option>
             {% for loc in localities %}
-              <option value="{{ loc.name }}" {% if user and user.locality == loc.name %}selected{% endif %}>
+              <option value="{{ loc.name }}" data-lat="{{ loc.lat }}" data-lng="{{ loc.lng }}"
+                {% if user and user.locality == loc.name %}selected{% endif %}>
                 {{ loc.name }}{% if loc.ward %} ({{ loc.ward }}){% endif %}
               </option>
             {% endfor %}
@@ -163,7 +162,7 @@
 
         <div class="grid grid-2" style="gap:var(--space-3);">
           <div class="field">
-            <label for="household_size">Household Size <span aria-hidden="true">*</span></label>
+            <label for="household_size">People in household <span aria-hidden="true">*</span></label>
             <input class="input" type="number" id="household_size" name="household_size"
                    min="1" max="500" step="1" inputmode="numeric" value="4"
                    required data-error="err-household_size" aria-describedby="hint-household_size">
@@ -172,7 +171,7 @@
           </div>
 
           <div class="field">
-            <label for="required_volume_l">Required Volume (L) <span aria-hidden="true">*</span></label>
+            <label for="required_volume_l">Water needed (litres) <span aria-hidden="true">*</span></label>
             <input class="input" type="number" id="required_volume_l" name="required_volume_l"
                    min="100" max="50000" step="100" inputmode="numeric" placeholder="e.g. 4000"
                    required data-error="err-required_volume_l" aria-describedby="hint-required_volume_l">
@@ -183,7 +182,7 @@
 
         <div class="grid grid-2" style="gap:var(--space-3);">
           <div class="field">
-            <label for="days_without_supply">Days Without Supply <span aria-hidden="true">*</span></label>
+            <label for="days_without_supply">Days without water <span aria-hidden="true">*</span></label>
             <input class="input" type="number" id="days_without_supply" name="days_without_supply"
                    min="0" max="365" step="1" inputmode="numeric" value="1"
                    required data-error="err-days_without_supply" aria-describedby="hint-days_without_supply">
@@ -192,7 +191,7 @@
           </div>
 
           <div class="field">
-            <label for="storage_remaining_l">Storage Remaining (L) <span aria-hidden="true">*</span></label>
+            <label for="storage_remaining_l">Water left in storage (litres) <span aria-hidden="true">*</span></label>
             <input class="input" type="number" id="storage_remaining_l" name="storage_remaining_l"
                    min="0" max="100000" step="50" inputmode="numeric" value="250"
                    required data-error="err-storage_remaining_l" aria-describedby="hint-storage_remaining_l">
@@ -202,19 +201,19 @@
         </div>
 
         <div class="field">
-          <label for="vulnerability">Vulnerability Category <span aria-hidden="true">*</span></label>
+          <label for="vulnerability">Anyone at extra risk? <span aria-hidden="true">*</span></label>
           <select class="input" id="vulnerability" name="vulnerability" required data-error="err-vulnerability">
-            <option value="none">None (Standard household)</option>
-            <option value="elderly">Elderly residents</option>
-            <option value="children">Infants / young children</option>
-            <option value="medical">Medical need</option>
-            <option value="institution">Institution (school / clinic / hostel)</option>
+            <option value="none">No one at extra risk</option>
+            <option value="elderly">Elderly people</option>
+            <option value="children">Babies or young children</option>
+            <option value="medical">Someone with a medical need</option>
+            <option value="institution">A school, clinic, hostel or care home</option>
           </select>
           <div class="field-error" id="err-vulnerability"></div>
         </div>
 
         <button type="submit" class="btn btn-primary" id="submit-request-btn" style="width:100%;">
-          Submit Shortage Request
+          Send request
         </button>
       </form>
     </section>
@@ -223,8 +222,8 @@
     <section class="card" id="active-requests-card" aria-labelledby="active-heading">
       <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
         <div>
-          <h2 class="card-title mb-0" id="active-heading">Active Requests &amp; 5-Step Tracker</h2>
-          <p class="muted mt-0 mb-0">Live status progression across the simulated dispatch pipeline</p>
+          <h2 class="card-title mb-0" id="active-heading">My open requests</h2>
+          <p class="muted mt-0 mb-0">Where each request stands right now</p>
         </div>
       </div>
 
@@ -242,7 +241,7 @@
       <div id="active-empty" class="state hidden">
         <div class="state-icon" aria-hidden="true">&#128167;</div>
         <div class="state-title">No active water shortage requests</div>
-        <div class="muted">Use the form on the left to submit a simulated shortage request.</div>
+        <div class="muted">Use the form to report a water shortage.</div>
       </div>
 
       <div id="active-list" class="hidden"></div>
@@ -253,8 +252,8 @@
   <section class="card mb-4" id="detail-card" aria-labelledby="detail-heading">
     <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
       <div>
-        <h2 class="card-title mb-0" id="detail-heading">Request Detail &amp; Delivery Route</h2>
-        <p class="muted mt-0 mb-0">Priority ranking, assigned tanker, and simulated road-network route</p>
+        <h2 class="card-title mb-0" id="detail-heading">Tracking</h2>
+        <p class="muted mt-0 mb-0">Your place in the queue, your tanker and its live position</p>
       </div>
     </div>
 
@@ -276,12 +275,12 @@
     <div id="detail-content" class="hidden"></div>
   </section>
 
-  <!-- Request History Table -->
+  <!-- History Table -->
   <section class="card" id="history-card" aria-labelledby="history-heading">
     <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
       <div>
-        <h2 class="card-title mb-0" id="history-heading">Request History</h2>
-        <p class="muted mt-0 mb-0">All submitted requests ordered newest first</p>
+        <h2 class="card-title mb-0" id="history-heading">History</h2>
+        <p class="muted mt-0 mb-0">Everything you've requested, newest first</p>
       </div>
       <div class="filter-bar" role="group" aria-label="Filter request history">
         <button type="button" class="btn btn-ghost btn-sm filter-btn active" data-filter="all">All</button>
@@ -311,8 +310,8 @@
           <tr>
             <th scope="col">ID</th>
             <th scope="col">Locality</th>
-            <th scope="col">Volume (L)</th>
-            <th scope="col">Days Out</th>
+            <th scope="col">Litres</th>
+            <th scope="col">Days dry</th>
             <th scope="col">Vulnerability</th>
             <th scope="col">Score</th>
             <th scope="col">Rank</th>

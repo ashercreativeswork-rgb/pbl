@@ -1,0 +1,12 @@
+[project]
+name = "aquapriority"
+version = "2.0.0"
+description = "Emergency water tanker dispatch: prioritisation, allocation, live routing."
+requires-python = ">=3.12"
+
+[tool.vercel]
+# app/main.py would otherwise be auto-detected; point Vercel at the factory.
+entrypoint = "wsgi:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -60,7 +60,8 @@ class TestFullWorkflow:
         assert resp.status_code == 200
         alloc = resp.get_json()
         assert len(alloc['allocations']) > 0
-        delivery_id = alloc['allocations'][0]['request_id']
+        ours = next(a for a in alloc['allocations'] if a['request_id'] == req_id)
+        delivery_id = ours['delivery_id']
 
         # 4. Operator advances delivery to fulfilled
         client.post('/login', data={'username': 'operator-demo', 'password': 'demo1234'})

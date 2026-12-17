@@ -104,7 +104,7 @@ class TestResidentAPI:
         data = resp.get_json()
         assert data['field'] == 'vulnerability'
 
-    def test_get_request_detail(self, resident_client, admin_client):
+    def test_get_request_detail(self, resident_client):
         """GET /api/requests/<id> returns request detail with rank and deliveries."""
         # Create a request as resident
         payload = {
@@ -126,8 +126,10 @@ class TestResidentAPI:
         assert 'rank' in data
         assert 'deliveries' in data
 
-        # Get detail as admin
-        resp = admin_client.get(f'/api/requests/{req_id}')
+        # Get detail as admin (same client, switch account)
+        resident_client.post('/login', data={'username': 'admin-demo',
+                                             'password': 'demo1234'})
+        resp = resident_client.get(f'/api/requests/{req_id}')
         assert resp.status_code == 200
 
     def test_get_request_detail_unauthorized(self, client):
@@ -191,10 +193,15 @@ class TestResidentDashboard:
         """GET / returns dashboard HTML."""
         resp = resident_client.get('/')
         assert resp.status_code == 200
-        assert b'Dashboard' in resp.data or b'dashboard' in resp.data.lower()
+        assert b'Report a water shortage' in resp.data and b'loc-map' in resp.data
 
-    def test_dashboard_redirects_anonymous(self, client):
-        """GET / redirects anonymous to login."""
+    def test_landing_for_anonymous(self, client):
+        """GET / shows the public landing page to visitors."""
         resp = client.get('/', follow_redirects=False)
-        assert resp.status_code == 302
-        assert '/login' in resp.headers.get('Location', '')
+        assert resp.status_code == 200
+        assert b'Request a tanker' in resp.data and b'/register' in resp.data
+
+    def test_staff_sent_to_their_portal(self, client):
+        client.post('/login', data={'username': 'operator-demo', 'password': 'demo1234'})
+        resp = client.get('/', follow_redirects=False)
+        assert resp.status_code == 302 and '/operator' in resp.headers['Location']

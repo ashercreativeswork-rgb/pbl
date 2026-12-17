@@ -32,7 +32,6 @@ Rate limiting:
     def login(): ...
 """
 import re
-import sqlite3
 from functools import wraps
 
 from flask import (Blueprint, flash, g, jsonify, redirect,
@@ -90,18 +89,41 @@ def load_logged_in_user():
     gone so a deleted account cannot keep acting logged in.
     """
     g.user = None
+    if request.endpoint == "static":
+        return
     user_id = session.get("user_id")
     if user_id is None:
         return
+    g.user = _load_user(user_id)
+    if g.user is None:
+        session.clear()  # stale cookie — user deleted or deactivated
+
+
+def _load_user(user_id):
     row = get_db().execute(
-        "SELECT id, username, role, full_name, locality_id "
-        "FROM users WHERE id = ?",
+        "SELECT id, username, role, full_name, locality_id, phone "
+        "FROM users WHERE id = ? AND active = 1",
         (user_id,),
     ).fetchone()
-    if row is None:
-        session.clear()  # stale cookie — user no longer exists
-        return
-    g.user = dict(row)
+    return dict(row) if row else None
+
+
+def _user_from_bearer():
+    """Authenticate an `Authorization: Bearer <jwt>` request into g.user."""
+    token = get_token_from_header()
+    if not token:
+        return False
+    payload = verify_token(token)
+    if not payload or payload.get("type") != "access":
+        return False
+    user = _load_user(int(payload["sub"]))
+    if user is None:
+        return False
+    g.user = user
+    g.current_user_id = user["id"]
+    g.current_user_role = user["role"]
+    g.token_jti = payload["jti"]
+    return True
 
 
 def _body():
@@ -138,10 +160,10 @@ def login():
     - HTML form: 302 redirect to role home (session)
     - JSON: {access_token, refresh_token, token_type, user} (for API clients)
     """
-    if g.user is not None:
-        return redirect(_home_for(g.user["role"]))
-
+    # Already signed in: GET goes home, but a POST may switch accounts.
     if request.method == "GET":
+        if g.user is not None:
+            return redirect(_home_for(g.user["role"]))
         return render_template("login.html")
 
     data = request.get_json(silent=True) or request.form.to_dict()
@@ -159,13 +181,15 @@ def login():
         return fail("Password is required.", "password", 400)
 
     row = get_db().execute(
-        "SELECT id, username, password_hash, role FROM users WHERE username = ?",
-        (username,),
+        "SELECT id, username, password_hash, role FROM users "
+        "WHERE username = ? AND active = 1",
+        (username.lower(),),
     ).fetchone()
     if row is None or not check_password_hash(row["password_hash"], password):
-        return jsonify({"error": "Invalid username or password.", "field": "password"}), 401
+        return fail("Invalid username or password.", "password", 401)
 
     session.clear()
+    session.permanent = True
     session["user_id"] = row["id"]
     session["role"] = row["role"]
 
@@ -191,7 +215,7 @@ def login():
 @rate_limit(config_name="register")
 def register():
     """Self-registration. POST always answers JSON: 201 / 400 / 409."""
-    if g.user is not None:
+    if request.method == "GET" and g.user is not None:
         return redirect(_home_for(g.user["role"]))
 
     db = get_db()
@@ -201,11 +225,12 @@ def register():
         return render_template("register.html", localities=localities)
 
     data = request.get_json(silent=True) or request.form.to_dict()
-    username = str(data.get("username") or "").strip()
+    username = str(data.get("username") or "").strip().lower()
     password = str(data.get("password") or "")
     full_name = str(data.get("full_name") or "").strip()
     role = str(data.get("role") or "resident").strip().lower()
     locality = str(data.get("locality") or "").strip()
+    phone_raw = str(data.get("phone") or "").strip()
 
     def error(msg, field, status):
         return jsonify({"error": msg, "field": field}), status
@@ -223,6 +248,14 @@ def register():
                      "and admin roles are provisioned from seed data.",
                      "role", 400)
 
+    phone = None
+    if phone_raw:
+        from app.services.notify import normalise_phone
+
+        phone = normalise_phone(phone_raw)
+        if phone is None:
+            return error("Enter a valid mobile number, e.g. 98450 12345.", "phone", 400)
+
     locality_id = None
     if locality:
         loc = db.execute("SELECT id FROM localities WHERE name = ?",
@@ -235,20 +268,22 @@ def register():
         return error("Username already taken.", "username", 409)
 
     try:
-        cur = get_db().execute(
-            "INSERT INTO users (username, password_hash, role, full_name, locality_id) VALUES (?, ?, ?, ?, ?)",
+        new_id = db.insert(
+            "INSERT INTO users (username, password_hash, role, full_name, locality_id, phone) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (username, generate_password_hash(password, method="pbkdf2:sha256"),
-             role, full_name, locality_id),
+             role, full_name, locality_id, phone),
         )
-        get_db().commit()
-    except sqlite3.IntegrityError:
+        db.commit()
+    except db.IntegrityError:
+        db.rollback()
         return error("Username already taken.", "username", 409)
 
     flash(f"Account created — welcome, {full_name.split()[0]}! Sign in to continue.", "success")
     return jsonify({
         "message": "Account created.",
         "user": {
-            "id": cur.lastrowid,
+            "id": new_id,
             "username": username,
             "role": role,
             "full_name": full_name,
@@ -282,8 +317,9 @@ def get_token():
         return jsonify({"error": "Username and password required"}), 400
 
     row = get_db().execute(
-        "SELECT id, username, password_hash, role FROM users WHERE username = ?",
-        (username,),
+        "SELECT id, username, password_hash, role FROM users "
+        "WHERE username = ? AND active = 1",
+        (username.lower(),),
     ).fetchone()
     if row is None or not check_password_hash(row["password_hash"], password):
         return jsonify({"error": "Invalid credentials"}), 401
@@ -317,7 +353,10 @@ def refresh_token():
     if not payload or payload.get("type") != "refresh":
         return jsonify({"error": "Invalid or expired refresh token"}), 401
 
-    access_token = create_access_token(int(payload["sub"]), payload.get("role", "resident"))
+    user = _load_user(int(payload["sub"]))
+    if user is None:
+        return jsonify({"error": "Account no longer active"}), 401
+    access_token = create_access_token(user["id"], user["role"])
     return jsonify({"access_token": access_token, "token_type": "Bearer"}), 200
 
 
@@ -331,7 +370,7 @@ def revoke_token_endpoint():
     if not token:
         return jsonify({"error": "Authorization header missing"}), 401
 
-    payload = decode_token(token)
+    payload = verify_token(token)
     if not payload:
         return jsonify({"error": "Invalid token"}), 401
 
@@ -346,27 +385,8 @@ def revoke_token_endpoint():
 def me():
     """Current session as JSON, or 401 when not signed in."""
     if g.user is None:
-        # Try JWT fallback
-        token = get_token_from_header()
-        if token:
-            payload = verify_token(token)
-            if payload:
-                row = get_db().execute(
-                    "SELECT id, username, role, full_name, locality_id FROM users WHERE id = ?",
-                    (int(payload["sub"]),)
-                ).fetchone()
-                if row:
-                    locality = None
-                    if row["locality_id"]:
-                        loc = get_db().execute("SELECT name FROM localities WHERE id = ?", (row["locality_id"],)).fetchone()
-                        locality = loc["name"] if loc else None
-                    return jsonify({
-                        "id": row["id"],
-                        "username": row["username"],
-                        "role": row["role"],
-                        "full_name": row["full_name"],
-                        "locality": locality,
-                    }), 200
+        _user_from_bearer()
+    if g.user is None:
         return jsonify({"error": "Authentication required."}), 401
 
     locality = None
@@ -400,19 +420,8 @@ def login_required(view):
     """
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if g.get("user") is not None:
+        if g.get("user") is not None or _user_from_bearer():
             return view(*args, **kwargs)
-
-        # Try JWT
-        token = get_token_from_header()
-        if token:
-            payload = verify_token(token)
-            if payload and payload.get("type") == "access":
-                g.current_user_id = int(payload["sub"])
-                g.current_user_role = payload.get("role", "resident")
-                g.token_jti = payload["jti"]
-                return view(*args, **kwargs)
-
         return _unauthenticated()
     return wrapped
 
@@ -431,20 +440,9 @@ def role_required(*roles):
     def decorator(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
-            # First ensure authenticated
-            if g.get("user") is None:
-                token = get_token_from_header()
-                if token:
-                    payload = verify_token(token)
-                    if not payload or payload.get("type") != "access":
-                        return _unauthenticated()
-                    g.current_user_id = int(payload["sub"])
-                    g.current_user_role = payload.get("role", "resident")
-                    g.token_jti = payload["jti"]
-                else:
-                    return _unauthenticated()
-
-            user_role = g.user["role"] if g.get("user") else g.current_user_role
+            if g.get("user") is None and not _user_from_bearer():
+                return _unauthenticated()
+            user_role = g.user["role"]
             if user_role not in roles:
                 message = "You do not have permission to access this resource."
                 if request.is_json or request.path.startswith("/api/"):

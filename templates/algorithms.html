@@ -140,14 +140,17 @@
 
   <!-- ===== 4. Greedy Allocator ===== -->
   <div class="card mb-4">
-    <div class="card-title">4. Greedy Allocator — First-Fit Decreasing</div>
+    <div class="card-title">4. Greedy Allocator — Decreasing Best-Fit</div>
     <div class="grid grid-2">
       <div>
         <h3>What it is</h3>
         <p>A single-pass greedy matcher:
            1. Tankers sorted by capacity DESC (10,000 → 6,000 → 3,000 L).
            2. Requests arrive ALREADY RANKED (heap order, highest first).
-           3. Largest remaining suitable tanker assigned to the top request.
+           3. Each request (top first) gets the <strong>smallest</strong>
+              remaining tanker that covers its whole demand (best fit), so a
+              2,000 L request never burns the 10,000 L tanker. If no tanker is
+              big enough, it gets the largest one and the shortfall is recorded.
            4. <strong>Partial fulfilment is explicit</strong> — each
               allocation records <code>allocated_l</code>,
               <code>pending_l</code>, and <code>fulfilled</code> flag
@@ -208,10 +211,14 @@
            the shortest path from the depot to any locality. Equal-
            distance ties break by lexicographically smallest path.</p>
         <h3>Where used</h3>
-        <p><code>algorithms.road_graph.shortest_path()</code> — invoked
-           for every allocation to compute <code>route_path</code> and
-           <code>route_distance_km</code> stored on the delivery record.
-           <em>Never presented as live GPS data.</em></p>
+        <p><code>algorithms.road_graph.shortest_path()</code> is the
+           classroom implementation, demonstrated here on a small 25-node
+           network. In the live system, tanker routes come from routing
+           engines that run sped-up variants of the same algorithm over the
+           real OpenStreetMap road graph of Mangaluru: OpenRouteService
+           (truck profile, respecting weight and height limits) or OSRM.
+           Both use precomputed shortcuts (contraction hierarchies) so a
+           city-wide Dijkstra answers in milliseconds.</p>
         <h3>Why it fits</h3>
         <p>Dijkstra gives O((V+E) log V) single-source shortest paths
            with non-negative weights — exactly the road-distance model.
@@ -288,7 +295,7 @@ shortest_path(graph, "depot", "kadri")
     <div class="grid grid-2">
       <div>
         <h3>What it is</h3>
-        <p>A binary search tree keyed by ISO-8601 timestamp strings
+        <p>An <strong>AVL self-balancing</strong> binary search tree keyed by ISO-8601 timestamp strings
            (<code>"2026-12-04 09:30:00"</code>). Supports exact lookup
            and inclusive range queries with results returned in
            ascending timestamp order (SIGNATURES §7).</p>
@@ -298,18 +305,19 @@ shortest_path(graph, "depot", "kadri")
            post-event analysis and the CSV report's date-range filter.</p>
         <h3>Why it fits</h3>
         <p>Historical records are naturally queried by time. BST gives
-           O(log K) average lookup and ordered range traversal.
-           <em>Acknowledged limitation (docstring):</em> an unbalanced
-           tree degrades to a list — acceptable for the simulated
-           dataset size.</p>
+           O(log K) lookup and ordered range traversal. Deliveries arrive in
+           time order — the worst case for a plain BST, which would degrade
+           into a list. AVL rotations after each insert keep the height
+           O(log K) (e.g. 1,344 time-ordered inserts → height 11).</p>
       </div>
       <div>
         <h3>Complexity</h3>
         <table class="data" style="font-size:13px;">
           <thead><tr><th>Operation</th><th>Average</th><th>Worst</th></tr></thead>
           <tbody>
-            <tr><td>insert</td><td>O(log K)</td><td>O(K)</td></tr>
-            <tr><td>search / search_range</td><td>O(log K)</td><td>O(K)</td></tr>
+            <tr><td>insert</td><td>O(log K)</td><td>O(log K)</td></tr>
+            <tr><td>search</td><td>O(log K)</td><td>O(log K)</td></tr>
+            <tr><td>search_range (R results)</td><td>O(log K + R)</td><td>O(log K + R)</td></tr>
           </tbody>
         </table>
       </div>
@@ -344,7 +352,7 @@ shortest_path(graph, "depot", "kadri")
         </tr>
         <tr>
           <td>Greedy Allocator</td>
-          <td>First-fit decreasing tanker assignment</td>
+          <td>Best-fit decreasing tanker assignment</td>
           <td>O(M log M + N·M)</td><td>4</td>
         </tr>
         <tr>
@@ -358,9 +366,9 @@ shortest_path(graph, "depot", "kadri")
           <td>O(1) append</td><td>6</td>
         </tr>
         <tr>
-          <td>BST (HistoryBST)</td>
+          <td>AVL BST (HistoryBST)</td>
           <td>Timestamp-indexed history search</td>
-          <td>O(log K) avg</td><td>7</td>
+          <td>O(log K) worst</td><td>7</td>
         </tr>
       </tbody>
     </table>
