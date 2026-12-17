@@ -32,6 +32,9 @@ follow the tanker live on a map.
    | `ORS_API_KEY` | Optional | Second truck-routing provider. Free: [account.heigit.org](https://account.heigit.org) |
    | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Recommended | Free browser push notifications. Generate with `python scripts/generate_vapid_keys.py`; the subject is `mailto:` plus your email |
    | `POD_GEOFENCE_M` | Optional | How close (metres) a driver must be to confirm without giving a reason. Default 150 |
+   | `MAX_OPEN_REQUESTS` | Optional | Open requests one resident account may have at once. Default 1; 0 = no limit |
+   | `DUPLICATE_RADIUS_M` | Optional | Two accounts asking within this many metres in 24 h are flagged as a possible duplicate. Default 40 |
+   | `REQUIRE_VERIFICATION` | Optional | `true` = auto-allocate only serves requests an admin has verified. Default `false` |
    | `TRIP_RADIUS_KM` / `TRIP_MAX_STOPS` | Optional | Shared loads: how far apart homes on one trip may be (default 2 km) and how many stops (default 5) |
    | `CONTACT_EMAIL` | Recommended | Your email, required by OpenStreetMap's Nominatim usage policy |
    | `DEPOT_LAT` / `DEPOT_LNG` / `DEPOT_NAME` | Recommended | Where your tankers are based |

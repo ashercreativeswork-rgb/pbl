@@ -419,7 +419,9 @@
         <span class="status-pill ${statusPillClass(req.status)}">${escapeHtml(statusLabel(req.status))}</span>
       </div>
 
-      <div class="mb-4">${req.status === "cancelled" ? '<div class="alert alert-info mb-0">You withdrew this request.</div>' : renderTrackerHtml(req.status)}</div>
+      <div class="mb-4">${req.status === "cancelled" ? (req.reject_reason
+        ? `<div class="alert alert-error mb-0">The water office closed this request: ${escapeHtml(req.reject_reason)}. If this is a mistake, call the water office or send a new request.</div>`
+        : '<div class="alert alert-info mb-0">You withdrew this request.</div>') : renderTrackerHtml(req.status)}</div>
 
       <div class="detail-grid">
         <div class="detail-kv">

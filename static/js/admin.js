@@ -27,6 +27,9 @@ const PILL_CLASS = {
   maintenance: "status-cancelled",
   receipt_confirmed: "status-fulfilled",
   disputed: "status-cancelled",
+  verified: "status-fulfilled",
+  unverified: "status-requested",
+  rejected: "status-cancelled",
 };
 const PILL_LABEL = {
   requested: "Received",
@@ -41,6 +44,9 @@ const PILL_LABEL = {
   rerouted: "Rerouted",
   receipt_confirmed: "Resident confirmed",
   disputed: "Disputed",
+  verified: "Verified",
+  unverified: "Verification removed",
+  rejected: "Rejected",
 };
 
 function esc(value) {
@@ -177,18 +183,42 @@ async function loadBoard() {
     $("board-body").innerHTML = visible.map((r, i) => `
       <tr>
         <td>${i + 1}</td>
-        <td class="mono">#${r.id}</td>
+        <td class="mono">#${r.id}${trustBadges(r)}</td>
         <td>${esc(r.locality)}${r.address ? `<div class="small muted">${esc(r.address)}</div>` : ""}</td>
         <td>${litres(r.required_volume_l)}<div class="small muted">${esc(r.vulnerability)}</div></td>
         <td>${Number(r.wait_hours) < 1 ? "under 1 h" : Number(r.wait_hours).toFixed(1) + " h"}</td>
         <td>${Number(r.severity).toFixed(1)}</td>
         <td>${AquaMaps.gauge(r.priority_score == null ? null : Number(r.priority_score).toFixed(1))}</td>
         <td>${pill(r.status)}</td>
-        <td>${ALLOCATABLE.includes(r.status)
+        <td class="nowrap">${ALLOCATABLE.includes(r.status)
           ? `<button class="btn btn-secondary btn-sm" type="button"
-               data-pick="${r.id}">Allocate</button>` : ""}</td>
+               data-pick="${r.id}">Allocate</button>` : ""}
+          ${["requested", "prioritized", "partial"].includes(r.status) ? `
+          <button class="btn btn-ghost btn-sm" type="button" data-verify="${r.id}" data-on="${r.verified ? 1 : 0}">${r.verified ? "Unverify" : "Verify"}</button>
+          <button class="btn btn-ghost btn-sm btn-danger-text" type="button" data-reject="${r.id}">Reject</button>` : ""}</td>
       </tr>`).join("");
     showTable("board");
+    $("board-body").querySelectorAll("[data-verify]").forEach((btn) => btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await getJSON(`/api/admin/requests/${btn.dataset.verify}/verify`, { method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ verified: btn.dataset.on !== "1" }) });
+        await Promise.all([loadBoard(), loadAudit()]);
+      } catch (err) { showAlert("page-alert", "error", err.message); btn.disabled = false; }
+    }));
+    $("board-body").querySelectorAll("[data-reject]").forEach((btn) => btn.addEventListener("click", async () => {
+      const id = btn.dataset.reject;
+      const reason = window.prompt(`Why reject request #${id}? The resident will see this. (e.g. duplicate of #12, nobody at this address)`);
+      if (!reason) return;
+      btn.disabled = true;
+      try {
+        await getJSON(`/api/admin/requests/${id}/reject`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }) });
+        showAlert("page-alert", "success", `Request #${id} rejected. The resident has been told why.`);
+        await Promise.all([loadStats(), loadBoard(), loadQueue(), loadAudit(), loadMap()]);
+      } catch (err) { showAlert("page-alert", "error", err.message); btn.disabled = false; }
+    }));
     $("board-body").querySelectorAll("[data-pick]").forEach((btn) => {
       btn.addEventListener("click", () => {
         $("manual-request").value = btn.dataset.pick;
@@ -364,6 +394,15 @@ async function patchTankerStatus(sel) {
   } finally {
     sel.disabled = false;
   }
+}
+
+/** Verified tick, possible-duplicate flag and rejection reason for a request. */
+function trustBadges(r) {
+  const out = [];
+  if (r.verified) out.push('<span class="badge badge-green" title="Checked by the water office">Verified</span>');
+  if (r.duplicate_of) out.push(`<span class="badge badge-amber" title="Another account asked for almost the same spot in the last 24 h">Possible duplicate of #${r.duplicate_of}</span>`);
+  if (r.reject_reason) out.push(`<span class="badge badge-red" title="${esc(r.reject_reason)}">Rejected</span>`);
+  return out.length ? `<div class="trust-badges">${out.join(" ")}</div>` : "";
 }
 
 // ---------- delivery monitor ----------------------------------------------

@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS requests (
     lat                 REAL,
     lng                 REAL,
     address             TEXT,
+    verified            INTEGER NOT NULL DEFAULT 0,
+    verified_at         TEXT,
+    duplicate_of        INTEGER,
+    reject_reason       TEXT,
     created_at          TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at          TEXT    NOT NULL DEFAULT (datetime('now'))
 );

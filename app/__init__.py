@@ -42,6 +42,10 @@ _ADDED_COLUMNS = [
     ("deliveries", "cancel_reason", "TEXT"),
     ("deliveries", "trip_id", "INTEGER"),
     ("deliveries", "stop_seq", "INTEGER"),
+    ("requests", "verified", "INTEGER NOT NULL DEFAULT 0"),
+    ("requests", "verified_at", "TEXT"),
+    ("requests", "duplicate_of", "INTEGER"),
+    ("requests", "reject_reason", "TEXT"),
 ]
 
 # Status CHECK constraints widened since the first release (Postgres can

@@ -35,6 +35,9 @@ _PG_URL = os.environ.get("TEST_DATABASE_URL", "")
 def _fresh_database(tmp_path, monkeypatch):
     """Every test gets its own freshly seeded database (no cross-test state)."""
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "aqua.db"))
+    # Most tests file several requests from the demo resident; the one-open-
+    # request limit has its own tests in test_trust.py.
+    monkeypatch.setenv("MAX_OPEN_REQUESTS", "0")
     if _PG_URL:
         import psycopg
 

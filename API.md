@@ -203,3 +203,13 @@ Deliveries include `route_geometry`, `route_duration_min`, `route_provider`, `de
 | POST | `/api/push/unsubscribe` | signed in | `{endpoint}` |
 | POST | `/api/push/test` | signed in | `{sent}` |
 | GET | `/sw.js` | anyone | service worker (scope `/`) |
+
+## v3.1 additions — fake and duplicate requests
+
+| Method | Path | Who | Body / query → answer |
+|---|---|---|---|
+| POST | `/api/requests` | resident | 409 `field:"limit"` (+ `open_requests`) when the account already has `MAX_OPEN_REQUESTS` open requests. A pin within `DUPLICATE_RADIUS_M` of another account's request from the last 24 h is saved with `duplicate_of` |
+| POST | `/register` | anyone | 409 `field:"phone"` when the mobile number already has an account |
+| POST | `/api/admin/requests/<id>/verify` | admin | `{verified: true\|false}` (default true) |
+| POST | `/api/admin/requests/<id>/reject` | admin | `{reason}` → request `cancelled` with `reject_reason`; the resident is told. 409 once a tanker is assigned |
+| GET | `/api/admin/requests`, `/api/requests/mine` | | requests gain `verified`, `duplicate_of` (admin only), `reject_reason` |

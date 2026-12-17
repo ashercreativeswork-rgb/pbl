@@ -201,6 +201,8 @@ def _serialize_request(row, rank=None) -> dict:
         "lat": row["lat"],
         "lng": row["lng"],
         "address": row["address"],
+        "verified": bool(row["verified"]) if "verified" in row.keys() else False,
+        "reject_reason": row["reject_reason"] if "reject_reason" in row.keys() else None,
     }
     if rank is not None or row["status"] == "fulfilled":
         data["rank"] = rank
@@ -406,6 +408,39 @@ def create_request():
         )
 
     user_id = _current_user_id()
+
+    # 4. Trust checks: one open request per account (configurable), and a
+    #    flag when another account already asked for (almost) the same spot.
+    open_statuses = ("requested", "prioritized", "allocated", "dispatched", "en_route", "partial")
+    limit = int(current_app.config.get("MAX_OPEN_REQUESTS", 1) or 0)
+    if limit > 0:
+        mine = db.execute(
+            "SELECT id FROM requests WHERE user_id = ? AND status IN (?, ?, ?, ?, ?, ?) "
+            "ORDER BY id", (user_id, *open_statuses)).fetchall()
+        if len(mine) >= limit:
+            ids = ", ".join(f"#{r['id']}" for r in mine)
+            return jsonify({
+                "error": (f"You already have an open request ({ids}). Withdraw it, or wait "
+                          "until its water is delivered, before asking again."),
+                "field": "limit", "open_requests": [r["id"] for r in mine]}), 409
+    duplicate_of = None
+    if lat is not None:
+        radius_km = float(current_app.config.get("DUPLICATE_RADIUS_M", 40)) / 1000.0
+        from datetime import timedelta
+        from app.db import parse_ts, utc_now
+        since = (parse_ts(utc_now()) - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+        # Cheap bounding box first (~0.01 deg is ~1.1 km), exact distance after.
+        near = db.execute(
+            "SELECT id, lat, lng FROM requests WHERE user_id != ? AND lat IS NOT NULL "
+            "AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ? AND created_at >= ? "
+            "AND status IN (?, ?, ?, ?, ?, ?, 'fulfilled') ORDER BY id",
+            (user_id, lat - 0.01, lat + 0.01, lng - 0.01, lng + 0.01, since,
+             *open_statuses)).fetchall()
+        for other in near:
+            if haversine_km((lat, lng), (other["lat"], other["lng"])) <= radius_km:
+                duplicate_of = other["id"]
+                break
+
     severity = _derive_severity(
         days_without_supply,
         storage_remaining_l,
@@ -421,9 +456,10 @@ def create_request():
         INSERT INTO requests (
             user_id, locality_id, household_size, required_volume_l,
             days_without_supply, storage_remaining_l, vulnerability,
-            severity, wait_hours, population_served, status, lat, lng, address
+            severity, wait_hours, population_served, status, lat, lng, address,
+            duplicate_of
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)
         """,
         (
             user_id,
@@ -439,6 +475,7 @@ def create_request():
             lat,
             lng,
             address,
+            duplicate_of,
         ),
     )
 
@@ -482,6 +519,9 @@ def create_request():
     )
 
     detail = f"Submitted for {loc_row['name']} ({required_volume_l} L, score {score})"
+    if duplicate_of:
+        detail += f"; possible duplicate of #{duplicate_of} (pins within " \
+                  f"{current_app.config.get('DUPLICATE_RADIUS_M', 40):.0f} m, another account)"
     db.execute(
         """
         INSERT INTO audit_log (request_id, event, detail)
