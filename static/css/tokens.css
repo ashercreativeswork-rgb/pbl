@@ -143,6 +143,7 @@ main { display: block; }
 
 /* Admin console: section rail + content */
 .console { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+.console > * { min-width: 0; }
 .rail { position: sticky; top: 88px; display: flex; flex-direction: column; gap: 2px; }
 .rail a { color: var(--ink-soft); text-decoration: none; font-size: var(--fs-sm); font-weight: 600;
   padding: 8px 12px; border-radius: var(--r-control); border-left: 3px solid transparent; }
@@ -151,7 +152,7 @@ main { display: block; }
 .rail-title { font-size: var(--fs-sm); color: var(--muted); padding: 0 12px var(--space-2); }
 @media (max-width: 1280px) { #queue-fleet { grid-template-columns: 1fr !important; } }
 @media (max-width: 1080px) {
-  .console { grid-template-columns: 1fr; }
+  .console { grid-template-columns: minmax(0, 1fr); }
   .rail { position: static; flex-direction: row; overflow-x: auto; gap: 4px; padding-bottom: 4px; }
   .rail a { white-space: nowrap; border-left: 0; border-bottom: 3px solid transparent; }
   .rail a.on { border-bottom-color: var(--tanker); }
