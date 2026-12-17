@@ -55,6 +55,14 @@
         <option value="">— pick a locality or tanker base —</option>
       </select>
       <span class="small muted" id="move-hint"></span>
+      <label for="heat-range" class="small" style="margin-left:auto;">Shortage heatmap:</label>
+      <select class="input" id="heat-range" style="max-width:170px">
+        <option value="">Off</option>
+        <option value="7">Last 7 days</option>
+        <option value="30">Last 30 days</option>
+        <option value="90">Last 90 days</option>
+        <option value="365">Last year</option>
+      </select>
     </div>
     <div id="admin-map" class="map map-tall" role="application" aria-label="Live operations map"></div>
     <div class="map-legend">
@@ -65,6 +73,11 @@
       <span><i style="background:#f5b400;outline:2px solid #0b2538"></i>Tanker, live GPS</span>
       <span><i style="background:#0b2538"></i>Tanker at base</span>
       <span><i style="background:#0a6e7a"></i>Route</span>
+    </div>
+    <div class="heat-panel hidden" id="heat-panel" aria-live="polite">
+      <div class="heat-scale"><span>Few requests</span><i></i><span>Many, large shortages</span></div>
+      <p class="small mb-0" id="heat-summary"></p>
+      <ol class="heat-list" id="heat-list"></ol>
     </div>
   </div>
 

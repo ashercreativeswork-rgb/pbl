@@ -217,3 +217,24 @@ def test_gone_subscriptions_are_removed(monkeypatch):
     from app import get_db
     with app.app_context():
         assert get_db().execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- heatmap
+def test_heatmap_points_and_hotspots():
+    _, c = _client()
+    _login(c, "resident-demo")
+    for litres, lat in ((4000, 12.880), (2000, 12.881), (8000, 12.900)):
+        assert c.post("/api/requests", json={
+            "household_size": 4, "required_volume_l": litres, "days_without_supply": 2,
+            "storage_remaining_l": 0, "vulnerability": "none", "lat": lat, "lng": 74.84,
+            "locality": "Urwa"}).status_code == 201
+    mine = c.get("/api/requests/mine").get_json()["requests"]
+    c.post(f"/api/requests/{mine[0]['id']}/cancel")      # withdrawn ones are left out
+    assert c.get("/api/admin/heatmap").status_code in (302, 401, 403)
+    _login(c, "admin-demo")
+    h = c.get("/api/admin/heatmap?days=30").get_json()
+    assert h["count"] == 2 and len(h["points"]) == 2
+    assert all(0 < w <= 1 for _, _, w in h["points"])
+    assert h["localities"][0]["requests"] == 2
+    assert c.get("/api/admin/heatmap?days=12").status_code == 400
+    assert c.get("/api/admin/heatmap?days=abc").status_code == 400

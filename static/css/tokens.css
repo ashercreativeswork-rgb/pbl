@@ -370,8 +370,20 @@ table.data tbody tr:hover td { background: #f7fafb; }
 .nowrap { white-space: nowrap; }
 /* Multi-stop trip marker: tanker-yellow outline, so a shared load reads at a glance */
 .badge-trip { background: #fff8e0; color: #6b4e00; border: 1px solid #f5b400; }
+#push-btn { display: inline-flex; align-items: center; gap: 6px; }
+#push-btn.hidden { display: none !important; }
 #push-btn.push-on { color: #f5b400; }
-#push-btn.push-on::before { content: "● "; }
+@media (max-width: 720px) {
+  /* On phones the bell sits beside the logo, so it never scrolls out of the nav row. */
+  #push-btn { position: absolute; top: 10px; right: var(--space-4); padding-inline: 10px; }
+  #push-btn .push-label { display: none; }
+}
 .pod-preview { display: block; max-width: 180px; max-height: 140px; margin-top: var(--space-2);
   border-radius: var(--radius-sm, 6px); border: 1px solid var(--line-soft, #d5dee3); object-fit: cover; }
 .badge-amber { background: #fff3d6; color: #7a4b00; }
+/* Shortage heatmap legend + hotspot list */
+.heat-panel { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line-soft); }
+.heat-scale { display: flex; align-items: center; gap: var(--space-2); font-size: 12px; color: var(--muted, #5b7182); }
+.heat-scale i { flex: 0 1 220px; height: 10px; border-radius: 5px;
+  background: linear-gradient(90deg, rgba(10,110,122,.35), #0a6e7a 25%, #f5b400 55%, #d9661f 80%, #c2362d); }
+.heat-list { margin: var(--space-2) 0 0; padding-left: 1.4em; columns: 2 220px; font-size: 13px; }

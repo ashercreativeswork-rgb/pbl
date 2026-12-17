@@ -807,6 +807,34 @@ async function onMapClickMove(e) {
   } catch (err) { $("move-hint").textContent = err.message; }
 }
 
+// ---------- shortage heatmap ------------------------------------------------
+let heat = null;
+
+async function loadHeatmap() {
+  const days = $("heat-range").value;
+  const panel = $("heat-panel");
+  if (!days || !adminMap) {
+    if (heat) { adminMap.removeLayer(heat); heat = null; }
+    panel.classList.add("hidden");
+    return;
+  }
+  try {
+    const data = await getJSON(`/api/admin/heatmap?days=${days}`);
+    if (!heat) heat = AquaMaps.heatLayer(data.points).addTo(adminMap);
+    else heat.setPoints(data.points);
+    panel.classList.remove("hidden");
+    const span = { 7: "7 days", 30: "30 days", 90: "90 days", 365: "year" }[days];
+    $("heat-summary").textContent = data.count
+      ? `${data.count} request${data.count === 1 ? "" : "s"} in the last ${span}. Where shortages come up most:`
+      : `No requests in the last ${span}.`;
+    $("heat-list").innerHTML = data.localities.map((l) =>
+      `<li><strong>${esc(l.name)}</strong> · ${l.requests} request${l.requests === 1 ? "" : "s"}, ${litres(l.litres)}</li>`).join("");
+  } catch (err) {
+    $("heat-summary").textContent = "Heatmap unavailable: " + err.message;
+    panel.classList.remove("hidden");
+  }
+}
+
 // ---------- boot -----------------------------------------------------------
 document.addEventListener("DOMContentLoaded", () => {
   refreshManualOptions();
@@ -827,6 +855,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { rootMargin: "-90px 0px -60% 0px" });
     railLinks.forEach((a) => { const t = document.querySelector(a.getAttribute("href")); if (t) io.observe(t); });
   }
+  $("heat-range").addEventListener("change", loadHeatmap);
   $("move-target").addEventListener("change", () => {
     $("move-hint").textContent = $("move-target").value ? "Now click the correct spot on the map." : "";
   });

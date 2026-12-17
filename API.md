@@ -185,3 +185,21 @@ All coordinates are WGS84 `lat`/`lng`. Route geometry is `[[lat, lng], ...]`.
 
 Allocation responses now include `delivery_id`, `route_duration_min`, `route_provider`.
 Deliveries include `route_geometry`, `route_duration_min`, `route_provider`, `dest_lat`, `dest_lng`.
+
+## v3 additions — shared loads, proof of delivery, push, heatmap
+
+| Method | Path | Who | Body / query → answer |
+|---|---|---|---|
+| POST | `/api/admin/allocate` `{mode:"auto"}` | admin | now plans multi-stop trips. Each allocation gains `trip_id`, `stop_seq`; the answer gains `trips: [{trip_id, tanker_reg, stops, load_l, capacity_l, route_km, route_min}]` |
+| GET | `/api/admin/deliveries` | admin | each delivery gains `trip_id`, `stop_seq`, `trip_size`, `proof: {on_site, distance_m, override_reason, has_photo, resident_response, resident_note} \| null` |
+| POST | `/api/deliveries/<id>/status` | operator | `dispatched` on one stop dispatches every stop of its trip. `fulfilled` is no longer accepted here: use `/confirm` |
+| POST | `/api/deliveries/<id>/confirm` | operator | adds `lat`, `lng`, `accuracy_m`, optional `photo` (`data:image/jpeg;base64,…`, ≤ 450 KB) and `override_reason`. Farther than `POD_GEOFENCE_M` (+ GPS accuracy, max 100 m) or with no location → 400 `field:"location"` unless `override_reason` (5+ chars) is given |
+| GET | `/api/deliveries/<id>/proof/photo` | admin, the driver, the resident | JPEG |
+| POST | `/api/deliveries/<id>/receipt` | the resident who filed it | `{response:"confirmed"\|"disputed", note}` (note required for disputes), once per delivery |
+| GET | `/api/requests/<id>/tracking` | owner/admin | each delivery gains `stops_before`, `actual_volume_l`, `confirmed_by`, `proof` |
+| GET | `/api/admin/heatmap?days=7\|30\|90\|365` | admin | `{points:[[lat,lng,weight]], localities:[{name,requests,litres}], count, days}` |
+| GET | `/api/push/key` | anyone | `{enabled, public_key}` |
+| POST | `/api/push/subscribe` | signed in | `PushSubscription.toJSON()` → 201 |
+| POST | `/api/push/unsubscribe` | signed in | `{endpoint}` |
+| POST | `/api/push/test` | signed in | `{sent}` |
+| GET | `/sw.js` | anyone | service worker (scope `/`) |

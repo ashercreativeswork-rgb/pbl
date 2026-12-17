@@ -1047,6 +1047,41 @@ def api_map():
     })
 
 
+@admin_bp.route("/api/admin/heatmap")
+@login_required
+@role_required("admin")
+def api_heatmap():
+    """Where shortages cluster: every request filed in the last `days` days.
+
+    Answers {points: [[lat, lng, weight], ...], localities: [{name, requests,
+    litres}], days}. Weight grows with the litres asked for (1,000 L = 0.25,
+    capped at 1), so one big shortage counts more than a small top-up.
+    Withdrawn requests are left out.
+    """
+    try:
+        days = int(request.args.get("days", 30))
+    except ValueError:
+        return _err("days must be a whole number", "days")
+    if days not in (7, 30, 90, 365):
+        return _err("days must be 7, 30, 90 or 365", "days")
+    from datetime import timedelta
+    from app.db import parse_ts, utc_now
+    since = (parse_ts(utc_now()) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    db = get_db()
+    rows = db.execute(
+        _REQ_SQL + " WHERE r.created_at >= ? AND r.status != 'cancelled'", (since,)).fetchall()
+    points, by_loc = [], {}
+    for r in rows:
+        lat, lng = _request_point(r)
+        litres = int(r["required_volume_l"] or 0)
+        points.append([round(lat, 5), round(lng, 5), round(min(1.0, litres / 4000.0), 3)])
+        agg = by_loc.setdefault(r["locality"], {"name": r["locality"], "requests": 0, "litres": 0})
+        agg["requests"] += 1
+        agg["litres"] += litres
+    top = sorted(by_loc.values(), key=lambda a: (-a["requests"], -a["litres"], a["name"]))
+    return jsonify({"days": days, "points": points, "localities": top[:8], "count": len(points)})
+
+
 @admin_bp.route("/api/admin/history")
 @login_required
 @role_required("admin")

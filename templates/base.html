@@ -32,7 +32,10 @@
       {% endblock %}
       {% if g.user %}
       <button type="button" id="push-btn" class="btn btn-ghost btn-sm hidden" aria-pressed="false"
-              title="Get a notification on this device when your water or job changes">Turn on alerts</button>
+              title="Get a notification on this device when your water or job changes">
+        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.6L4.4 15.8A1 1 0 0 0 5.3 17h13.4a1 1 0 0 0 .9-1.2L18 12.6V9a6 6 0 0 0-6-6Zm-2.5 15.5a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <span class="push-label">Turn on alerts</span>
+      </button>
       {% endif %}
     </nav>
   </header>

@@ -19,7 +19,9 @@
     btn.classList.remove("hidden");
     btn.setAttribute("aria-pressed", on ? "true" : "false");
     btn.classList.toggle("push-on", on);
-    btn.textContent = text || (on ? "Alerts on" : "Turn on alerts");
+    const label = text || (on ? "Alerts on" : "Turn on alerts");
+    btn.querySelector(".push-label").textContent = label;
+    btn.setAttribute("aria-label", label);
   }
 
   async function init() {

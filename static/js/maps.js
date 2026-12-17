@@ -204,6 +204,76 @@
     return (today ? "Today" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" })) + ", " + time;
   }
 
-  window.AquaMaps = { when, createMap, depotMarker, tankerIcon, destIcon, priorityColor, level, gauge, drawRoute,
+  /* Heatmap layer (no plug-in): each point is stamped as a soft blurred
+     disc into a canvas's alpha channel; overlapping discs add up; then
+     every pixel's alpha is coloured through a teal -> yellow -> red ramp
+     (the same technique as simpleheat / Leaflet.heat). */
+  function heatLayer(points, options) {
+    const opts = Object.assign({ radiusM: 350, minRadiusPx: 14, maxRadiusPx: 70, blur: 0.85, opacity: 0.8 }, options || {});
+    const STOPS = [[0.0, [10, 110, 122, 0]], [0.25, [10, 110, 122, 1]], [0.55, [245, 180, 0, 1]],
+      [0.8, [217, 102, 31, 1]], [1.0, [194, 54, 45, 1]]];
+    const ramp = new Uint8ClampedArray(256 * 4);
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let k = 0;
+      while (k < STOPS.length - 2 && t > STOPS[k + 1][0]) k++;
+      const [t0, c0] = STOPS[k], [t1, c1] = STOPS[k + 1];
+      const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+      for (let ch = 0; ch < 3; ch++) ramp[i * 4 + ch] = c0[ch] + (c1[ch] - c0[ch]) * f;
+    }
+    const Layer = L.Layer.extend({
+      onAdd(map) {
+        this._map = map;
+        this._canvas = L.DomUtil.create("canvas", "aqua-heat leaflet-zoom-hide");
+        this._canvas.style.pointerEvents = "none";
+        this._canvas.style.opacity = opts.opacity;
+        map.getPanes().overlayPane.appendChild(this._canvas);
+        map.on("moveend zoomend resize", this._draw, this);
+        this._draw();
+      },
+      onRemove(map) {
+        L.DomUtil.remove(this._canvas);
+        map.off("moveend zoomend resize", this._draw, this);
+      },
+      setPoints(p) { points = p || []; if (this._map) this._draw(); return this; },
+      _draw() {
+        const map = this._map, canvas = this._canvas, size = map.getSize();
+        L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
+        canvas.width = size.x; canvas.height = size.y;
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, size.x, size.y);
+        if (!points.length) return;
+        // Radius follows the ground distance, within readable pixel limits.
+        const c = map.getCenter();
+        const east = map.latLngToContainerPoint([c.lat, c.lng + opts.radiusM / (111320 * Math.cos(c.lat * Math.PI / 180))]);
+        const px = map.latLngToContainerPoint(c);
+        const r = Math.max(opts.minRadiusPx, Math.min(opts.maxRadiusPx, Math.abs(east.x - px.x)));
+        const stamp = document.createElement("canvas");
+        stamp.width = stamp.height = r * 2;
+        const sctx = stamp.getContext("2d");
+        const g = sctx.createRadialGradient(r, r, r * (1 - opts.blur), r, r, r);
+        g.addColorStop(0, "rgba(0,0,0,1)"); g.addColorStop(1, "rgba(0,0,0,0)");
+        sctx.fillStyle = g; sctx.fillRect(0, 0, r * 2, r * 2);
+        points.forEach(([lat, lng, w]) => {
+          const p = map.latLngToContainerPoint([lat, lng]);
+          if (p.x < -r || p.y < -r || p.x > size.x + r || p.y > size.y + r) return;
+          ctx.globalAlpha = Math.min(1, Math.max(0.08, w == null ? 0.5 : w));
+          ctx.drawImage(stamp, p.x - r, p.y - r);
+        });
+        const img = ctx.getImageData(0, 0, size.x, size.y), px4 = img.data;
+        for (let i = 3; i < px4.length; i += 4) {
+          const a = px4[i];
+          if (!a) continue;
+          const j = a * 4;
+          px4[i - 3] = ramp[j]; px4[i - 2] = ramp[j + 1]; px4[i - 1] = ramp[j + 2];
+          px4[i] = Math.min(255, 40 + a);
+        }
+        ctx.putImageData(img, 0, 0);
+      },
+    });
+    return new Layer();
+  }
+
+  window.AquaMaps = { heatLayer, when, createMap, depotMarker, tankerIcon, destIcon, priorityColor, level, gauge, drawRoute,
     fit, navUrl, locationPicker, gpsSharer, getJSON, esc, available: hasLeaflet };
 })();
