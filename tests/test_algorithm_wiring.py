@@ -1,5 +1,4 @@
 """Regression tests: the algorithms are actually used by the running app."""
-import sqlite3
 
 from algorithms.allocation import allocate
 from algorithms.history_bst import HistoryBST
@@ -74,9 +73,12 @@ def test_wait_time_ages_priority():
     c.post("/login", data={"username": "resident-demo", "password": "demo1234"})
     first = _submit(c, 2000, vuln="medical")
     old = _submit(c, 2000, vuln="none")
-    con = sqlite3.connect(app.config["DATABASE"])
-    con.execute("UPDATE requests SET created_at = datetime('now','-30 hours') WHERE id = ?", (old,))
-    con.commit(); con.close()
+    from app.db import Database
+    db = Database(app.config.get("DATABASE_URL") or "", sqlite_path=app.config["DATABASE"])
+    from datetime import datetime, timedelta, timezone
+    past = (datetime.now(timezone.utc) - timedelta(hours=30)).strftime("%Y-%m-%d %H:%M:%S")
+    db.execute("UPDATE requests SET created_at = ? WHERE id = ?", (past, old))
+    db.commit(); db.close()
     c.post("/login", data={"username": "admin-demo", "password": "demo1234"})
     board = c.get("/api/admin/requests").get_json()["requests"]
     assert board[0]["id"] == old and board[0]["wait_hours"] >= 29.9
