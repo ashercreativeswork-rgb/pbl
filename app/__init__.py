@@ -40,6 +40,8 @@ _ADDED_COLUMNS = [
     ("deliveries", "route_geometry", "TEXT"),
     ("deliveries", "route_provider", "TEXT"),
     ("deliveries", "cancel_reason", "TEXT"),
+    ("deliveries", "trip_id", "INTEGER"),
+    ("deliveries", "stop_seq", "INTEGER"),
 ]
 
 # Status CHECK constraints widened since the first release (Postgres can
@@ -94,6 +96,8 @@ def init_db(db: Database) -> None:
                 sql_type = sql_type.replace("REAL", "DOUBLE PRECISION")
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
             columns[table].add(column)
+    # Indexes on migrated columns can only be created after the columns exist.
+    db.execute("CREATE INDEX IF NOT EXISTS idx_deliveries_trip ON deliveries(trip_id)")
     if db.is_postgres:
         for table, values in _STATUS_CHECKS.items():
             row = db.execute(

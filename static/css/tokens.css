@@ -368,3 +368,5 @@ table.data tbody tr:hover td { background: #f7fafb; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
 .nowrap { white-space: nowrap; }
+/* Multi-stop trip marker: tanker-yellow outline, so a shared load reads at a glance */
+.badge-trip { background: #fff8e0; color: #6b4e00; border: 1px solid #f5b400; }

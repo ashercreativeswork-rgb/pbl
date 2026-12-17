@@ -186,8 +186,15 @@ def tracking(req_id):
                         "updated_at": d["location_updated_at"]}
         progress = _progress({**dict(d), "dest_lat": dest[0], "dest_lng": dest[1]},
                              (live["lat"], live["lng"]) if live else None)
+        stops_before = 0
+        if d["trip_id"] is not None and d["stop_seq"]:
+            stops_before = db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE trip_id = ? AND stop_seq < ? "
+                "AND status IN ('prioritized', 'dispatched', 'en_route')",
+                (d["trip_id"], d["stop_seq"])).fetchone()[0]
         out.append({
             "id": d["id"], "status": d["status"], "tanker_reg": d["tanker_reg"],
+            "stops_before": stops_before,
             "driver_name": d["driver_name"], "allocated_volume_l": d["allocated_volume_l"],
             "route_geometry": json.loads(d["route_geometry"]) if d["route_geometry"] else None,
             "route_distance_km": d["route_distance_km"],

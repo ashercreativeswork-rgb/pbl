@@ -496,10 +496,22 @@
     let live = false;
     (data.deliveries || []).forEach((d) => {
       if (d.status === "fulfilled") return;
-      const line = AquaMaps.drawRoute(trackMap, d.route_geometry,
+      // A later stop's stored route is the leg from the previous stop; only
+      // draw it once the tanker is heading to this home.
+      const line = d.stops_before > 0 ? null : AquaMaps.drawRoute(trackMap, d.route_geometry,
         { estimate: (d.route_provider || "").startsWith("estimate") });
       if (line) { trackLayers.push(line); fitList.push(line); }
-      if (d.tanker_position) {
+      if (d.stops_before > 0) {
+        statusHtml += `<span class="badge badge-trip">The tanker drops water at ${d.stops_before} ` +
+          `home${d.stops_before > 1 ? "s" : ""} nearby before yours</span> `;
+      }
+      if (d.tanker_position && d.stops_before > 0) {
+        live = true;
+        const t = L.marker([d.tanker_position.lat, d.tanker_position.lng],
+          { icon: AquaMaps.tankerIcon("T", true) }).bindPopup("Tanker " + escapeHtml(d.tanker_reg)).addTo(trackMap);
+        trackLayers.push(t); fitList.push(t);
+        statusHtml += `<span class="eta-chip">Tanker ${escapeHtml(d.tanker_reg)}: ${d.remaining_km} km away</span> `;
+      } else if (d.tanker_position) {
         live = true;
         const t = L.marker([d.tanker_position.lat, d.tanker_position.lng],
           { icon: AquaMaps.tankerIcon("T", true) }).bindPopup("Tanker " + escapeHtml(d.tanker_reg)).addTo(trackMap);

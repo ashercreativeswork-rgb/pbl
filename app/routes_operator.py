@@ -128,6 +128,8 @@ def _serialize_delivery(row) -> dict:
         "tanker_lat": row["tanker_lat"],
         "tanker_lng": row["tanker_lng"],
         "tanker_location_at": row["tanker_location_at"],
+        "trip_id": row["trip_id"],
+        "stop_seq": row["stop_seq"],
     }
 
 
@@ -165,14 +167,22 @@ def _record_audit(db, request_id: int, delivery_id: int, event: str, detail: str
     )
 
 
+def release_tanker_if_idle(db, tanker_id: int) -> None:
+    """Free a tanker once no delivery on it is still open (multi-stop trips
+    keep the tanker busy until the last stop is done or cancelled)."""
+    db.execute(
+        "UPDATE tankers SET status = 'available' WHERE id = ? AND NOT EXISTS ("
+        "SELECT 1 FROM deliveries WHERE tanker_id = ? "
+        "AND status IN ('prioritized', 'dispatched', 'en_route'))",
+        (tanker_id, tanker_id),
+    )
+
+
 def _finalize_delivery_side_effects(db, delivery_row) -> None:
     """Release the tanker and set the parent request's status after a delivery
     is fulfilled: fulfilled only when every live delivery is done and the
     demand is covered; still moving if another tanker is on the way."""
-    db.execute(
-        "UPDATE tankers SET status = 'available' WHERE id = ?",
-        (delivery_row["tanker_id"],),
-    )
+    release_tanker_if_idle(db, delivery_row["tanker_id"])
     rows = db.execute(
         "SELECT status, allocated_volume_l FROM deliveries "
         "WHERE request_id = ? AND status != 'cancelled'",
@@ -308,6 +318,24 @@ def update_status(delivery_id: int):
         (target, user_id, delivery_id),
     )
 
+    trip_mates = []
+    if target == "dispatched" and row["trip_id"] is not None:
+        # Leaving the depot dispatches every stop of the trip at once.
+        trip_mates = db.execute(
+            "SELECT id, request_id FROM deliveries WHERE trip_id = ? AND id != ? "
+            "AND status = 'prioritized'", (row["trip_id"], delivery_id)).fetchall()
+        for mate in trip_mates:
+            db.execute(
+                "UPDATE deliveries SET status = 'dispatched', "
+                "dispatched_at = COALESCE(dispatched_at, datetime('now')), "
+                "operator_id = COALESCE(operator_id, ?) WHERE id = ?",
+                (user_id, mate["id"]))
+            db.execute(
+                "UPDATE requests SET status = 'dispatched', updated_at = datetime('now') "
+                "WHERE id = ?", (mate["request_id"],))
+            _record_audit(db, mate["request_id"], mate["id"], "dispatched",
+                          f"Delivery #{mate['id']} ({row['tanker_reg']}) left with trip "
+                          f"#{row['trip_id']}.")
     if target in ("dispatched", "en_route"):
         db.execute(
             "UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?",
@@ -325,6 +353,12 @@ def update_status(delivery_id: int):
     )
     db.commit()
     sync_request(db, row["request_id"])
+    for mate in trip_mates:
+        sync_request(db, mate["request_id"])
+        notify.notify_request_owner(
+            db, mate["request_id"],
+            f"tanker {row['tanker_reg']} has left with your water. It has a few stops "
+            "on the way; follow it on the map.")
     if target == "dispatched":
         eta = row["route_duration_min"]
         notify.notify_request_owner(

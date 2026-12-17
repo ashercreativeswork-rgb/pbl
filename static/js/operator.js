@@ -107,6 +107,30 @@
     return "";
   }
 
+  // ---------- Multi-stop trips ----------
+  function tripStops(d) {
+    if (d.trip_id == null) return [];
+    return allDeliveries.filter((x) => x.trip_id === d.trip_id)
+      .sort((a, b) => (a.stop_seq || 0) - (b.stop_seq || 0));
+  }
+
+  function tripBadge(d) {
+    const stops = tripStops(d);
+    if (stops.length < 2) return "";
+    return `<span class="badge badge-trip" title="One tanker load shared by ${stops.length} homes">` +
+      `Trip #${escapeHtml(d.trip_id)} · stop ${escapeHtml(d.stop_seq)} of ${stops.length}</span>`;
+  }
+
+  function tripNavUrl(d) {
+    // Google Maps directions through every stop still to visit, in order.
+    const left = tripStops(d).filter((x) => x.status !== "fulfilled" && x.dest_lat != null);
+    if (left.length < 2) return null;
+    const last = left[left.length - 1];
+    const via = left.slice(0, -1).map((x) => `${x.dest_lat},${x.dest_lng}`).join("|");
+    return "https://www.google.com/maps/dir/?api=1&destination=" + last.dest_lat + "," + last.dest_lng +
+      "&waypoints=" + encodeURIComponent(via) + "&travelmode=driving";
+  }
+
   // ---------- Route & transition rendering ----------
   function renderRoutePanel(d) {
     const active = d.status !== "fulfilled";
@@ -119,6 +143,7 @@
         <div class="row" style="gap:var(--space-2);margin-top:var(--space-2);">
           <a class="btn btn-primary btn-sm" target="_blank" rel="noopener"
              href="${AquaMaps.navUrl(d.dest_lat, d.dest_lng)}">Start navigation</a>
+          ${tripNavUrl(d) ? `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="${tripNavUrl(d)}">Navigate whole trip</a>` : ""}
           <button type="button" class="btn btn-secondary btn-sm op-share-btn ${sharing ? "share-on" : ""}"
                   data-id="${escapeHtml(d.id)}">${sharing ? "Sharing live location ✓" : "Share live location"}</button>
           <button type="button" class="btn btn-secondary btn-sm op-reroute-btn" data-id="${escapeHtml(d.id)}">Recalculate route</button>
@@ -128,7 +153,7 @@
     return `
       <div class="route-panel">
         <div class="row" style="justify-content:space-between;">
-          <strong style="font-size:13px;">Route to ${escapeHtml(d.address || d.locality)}</strong>
+          <strong style="font-size:13px;">${d.stop_seq > 1 && tripStops(d).length > 1 ? "From the previous stop to" : "Route to"} ${escapeHtml(d.address || d.locality)}</strong>
           ${dist}
         </div>
         ${d.route_provider ? `<div class="provider-note">Routing: ${escapeHtml(d.route_provider)}</div>` : ""}
@@ -270,6 +295,10 @@
       : "";
 
     const controls = transitionControlModel(d.status, d.confirmed_by);
+    const nStops = tripStops(d).length;
+    if (nStops > 1 && d.status === "prioritized") {
+      controls[0].hint = `Leaves with all ${nStops} stops of trip #${d.trip_id} loaded.`;
+    }
     const buttonsHtml = controls
       .filter((btn) => btn.enabled)
       .map((btn) => {
@@ -362,6 +391,7 @@
             <span class="badge">Request #${escapeHtml(d.request_id)}</span>
             <span class="badge badge-blue">${escapeHtml(d.locality)}${d.ward ? ` (${escapeHtml(d.ward)})` : ""}</span>
             ${partialBadge}
+            ${tripBadge(d)}
           </div>
           <span class="status-pill status-${escapeHtml(d.status)}">${escapeHtml(statusLabel(d.status))}</span>
         </div>

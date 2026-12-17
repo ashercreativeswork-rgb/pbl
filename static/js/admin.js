@@ -382,7 +382,8 @@ async function loadDeliveries() {
         <td>${litres(d.allocated_volume_l)}${d.partial
           ? ' <span class="badge badge-yellow">partial</span>' : ""}</td>
         <td class="small">${d.route_distance_km != null
-          ? `${Number(d.route_distance_km).toFixed(1)} km${d.route_duration_min != null ? `, ~${Math.round(d.route_duration_min)} min` : ""}<div class="muted">to ${esc(d.locality || "")}</div>`
+          ? `${Number(d.route_distance_km).toFixed(1)} km${d.route_duration_min != null ? `, ~${Math.round(d.route_duration_min)} min` : ""}<div class="muted">to ${esc(d.locality || "")}</div>` +
+            (d.trip_size > 1 ? `<span class="badge badge-trip">Trip #${d.trip_id} · stop ${d.stop_seq}/${d.trip_size}</span>` : "")
           : "—"}</td>
         <td>${pill(d.status, "delivery")}</td>
         <td class="small">${when(d.assigned_at)}</td>
@@ -435,7 +436,13 @@ function renderAllocResult(data) {
     return `<div>• Request #${a.request_id} → ` +
       `<span class="mono">${esc(a.tanker_reg)}</span>: ` +
       `${covered}${pending}${route}</div>`;
-  });
+  }).join("");
+  const trips = (data.trips || []).filter((t) => t.stops > 1);
+  if (trips.length) {
+    html += `<div style="margin-top:6px;"><strong>Shared loads:</strong> ` + trips.map((t) =>
+      `${esc(t.tanker_reg)} carries ${litres(t.load_l)} of ${litres(t.capacity_l)} to ${t.stops} homes` +
+      ` (${Number(t.route_km).toFixed(1)} km, ~${Math.round(t.route_min)} min)`).join("; ") + `</div>`;
+  }
   if (partials.length) {
     html += `<div style="color:#b26a00;"><strong>⚠ ${partials.length}` +
       ` request(s) still pending</strong> — they stay on the ranked ` +
@@ -465,7 +472,8 @@ async function postAllocate(payload, button) {
     });
     renderAllocResult(data);
     showAlert("page-alert", "success",
-      `Allocation saved — ${data.allocations.length} tanker run(s).`);
+      `Allocation saved: ${(data.trips || []).length} tanker trip(s) covering ` +
+      `${data.allocations.length} request(s).`);
     await Promise.all([
       loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(),
       loadAudit(), loadMap(),
