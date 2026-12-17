@@ -74,6 +74,30 @@ def _ors(start, end) -> dict | None:
     }
 
 
+def _tomtom(start, end) -> dict | None:
+    key = _cfg("TOMTOM_API_KEY")
+    if not key:
+        return None
+    url = (f"https://api.tomtom.com/routing/1/calculateRoute/"
+           f"{start[0]},{start[1]}:{end[0]},{end[1]}/json")
+    resp = requests.get(url, params={
+        "key": key, "travelMode": "truck", "vehicleCommercial": "true",
+        "vehicleWeight": int(_cfg("TOMTOM_VEHICLE_WEIGHT", 16000)),
+        "routeType": "fastest", "traffic": "true",
+    }, timeout=_cfg("HTTP_TIMEOUT", 6.0))
+    if resp.status_code != 200:
+        log.warning("TomTom routing failed: %s %s", resp.status_code, resp.text[:200])
+        return None
+    r = resp.json()["routes"][0]
+    coords = [[p["latitude"], p["longitude"]] for leg in r["legs"] for p in leg["points"]]
+    return {
+        "coords": coords,
+        "distance_km": round(r["summary"]["lengthInMeters"] / 1000.0, 2),
+        "duration_min": round(r["summary"]["travelTimeInSeconds"] / 60.0, 1),
+        "provider": "tomtom (truck)",
+    }
+
+
 def _osrm(start, end) -> dict | None:
     if not _cfg("USE_PUBLIC_OSRM", True):
         return None
@@ -110,7 +134,7 @@ def offline_route(start, end) -> dict:
 
 def route(start, end) -> dict:
     """Best available road route from start to end ((lat, lng) tuples)."""
-    for provider in (_ors, _osrm):
+    for provider in (_tomtom, _ors, _osrm):
         try:
             result = provider(start, end)
             if result and result["coords"]:

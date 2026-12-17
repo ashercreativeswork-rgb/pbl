@@ -73,6 +73,9 @@ def load(app) -> None:
         # HeiGIT moved openrouteservice from api.openrouteservice.org (removed
         # 2026-11-24) to api.heigit.org; same key works there.
         ORS_BASE_URL=os.environ.get("ORS_BASE_URL", "https://api.heigit.org"),
+        TOMTOM_API_KEY=os.environ.get("TOMTOM_API_KEY", ""),
+        # Loaded tanker weight in kg, used for truck routing (10,000 L water ≈ 10 t + vehicle).
+        TOMTOM_VEHICLE_WEIGHT=_float("TOMTOM_VEHICLE_WEIGHT", 16000),
         OSRM_URL=os.environ.get("OSRM_URL", "https://router.project-osrm.org"),
         USE_PUBLIC_OSRM=_bool("USE_PUBLIC_OSRM", True),
         NOMINATIM_URL=os.environ.get("NOMINATIM_URL",
