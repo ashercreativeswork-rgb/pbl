@@ -132,6 +132,9 @@ def _request_dict(row):
         "lat": row["lat"],
         "lng": row["lng"],
         "address": row["address"],
+        "verified": bool(row["verified"]) if "verified" in row.keys() else False,
+        "duplicate_of": row["duplicate_of"] if "duplicate_of" in row.keys() else None,
+        "reject_reason": row["reject_reason"] if "reject_reason" in row.keys() else None,
     }
 
 
@@ -690,6 +693,8 @@ def _auto_allocate():
             db, req["id"], req["required_volume_l"], req["status"])
         if remaining <= 0:      # already fully covered elsewhere
             continue
+        if current_app.config.get("REQUIRE_VERIFICATION") and not req.get("verified"):
+            continue            # waits until an admin verifies it
         reqs.append({"id": req["id"], "required_volume_l": remaining,
                      "point": points[req["id"]]})
 
@@ -1045,6 +1050,60 @@ def api_map():
         "localities": [_locality_dict(r) for r in db.execute(
             "SELECT * FROM localities ORDER BY name").fetchall()],
     })
+
+
+# ---------------------------------------------------------------------------
+# Trust: verify a genuine request, or reject a fake / duplicate one.
+# ---------------------------------------------------------------------------
+@admin_bp.route("/api/admin/requests/<int:req_id>/verify", methods=["POST"])
+@login_required
+@role_required("admin")
+def api_request_verify(req_id):
+    """Mark a request as checked by the water office (e.g. after a call)."""
+    data = request.get_json(silent=True) or {}
+    verified = data.get("verified", True) is not False
+    db = get_db()
+    row = db.execute("SELECT id, status FROM requests WHERE id = ?", (req_id,)).fetchone()
+    if row is None:
+        return _err("request not found", code=404)
+    db.execute("UPDATE requests SET verified = ?, verified_at = "
+               + ("datetime('now')" if verified else "NULL")
+               + ", updated_at = datetime('now') WHERE id = ?", (1 if verified else 0, req_id))
+    db.execute("INSERT INTO audit_log (request_id, event, detail) VALUES (?, ?, ?)",
+               (req_id, "verified" if verified else "unverified",
+                "Checked and verified by the water office" if verified
+                else "Verification removed"))
+    db.commit()
+    return jsonify({"ok": True, "verified": verified})
+
+
+@admin_bp.route("/api/admin/requests/<int:req_id>/reject", methods=["POST"])
+@login_required
+@role_required("admin")
+def api_request_reject(req_id):
+    """Close a fake or duplicate request before any tanker is sent. Body: {reason}."""
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get("reason") or "").strip()[:200]
+    if len(reason) < 3:
+        return _err("give a short reason (3+ characters)", "reason")
+    db = get_db()
+    row = db.execute("SELECT id, status FROM requests WHERE id = ?", (req_id,)).fetchone()
+    if row is None:
+        return _err("request not found", code=404)
+    open_deliveries = db.execute(
+        "SELECT COUNT(*) FROM deliveries WHERE request_id = ? "
+        "AND status IN ('prioritized', 'dispatched', 'en_route')", (req_id,)).fetchone()[0]
+    if row["status"] not in ("requested", "prioritized", "partial") or open_deliveries:
+        return _err("a tanker is already on this request: cancel its delivery first",
+                    "status", 409)
+    db.execute("UPDATE requests SET status = 'cancelled', reject_reason = ?, "
+               "updated_at = datetime('now') WHERE id = ?", (reason, req_id))
+    db.execute("INSERT INTO audit_log (request_id, event, detail) VALUES (?, 'rejected', ?)",
+               (req_id, f"Rejected by the water office: {reason}"))
+    db.commit()
+    notify.notify_request_owner(
+        db, req_id, f"request #{req_id} was closed by the water office: {reason}")
+    return jsonify({"ok": True})
 
 
 @admin_bp.route("/api/admin/heatmap")

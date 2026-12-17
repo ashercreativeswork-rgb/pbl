@@ -388,3 +388,5 @@ table.data tbody tr:hover td { background: #f7fafb; }
 .heat-scale i { flex: 0 1 220px; height: 10px; border-radius: 5px;
   background: linear-gradient(90deg, rgba(10,110,122,.35), #0a6e7a 25%, #f5b400 55%, #d9661f 80%, #c2362d); }
 .heat-list { margin: var(--space-2) 0 0; padding-left: 1.4em; columns: 2 220px; font-size: 13px; }
+.trust-badges { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; font-family: inherit; }
+.btn-danger-text { color: var(--alarm) !important; }

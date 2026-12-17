@@ -76,6 +76,12 @@ def load(app) -> None:
         TOMTOM_API_KEY=os.environ.get("TOMTOM_API_KEY", ""),
         # Loaded tanker weight in kg, used for truck routing (10,000 L water ≈ 10 t + vehicle).
         TOMTOM_VEHICLE_WEIGHT=_float("TOMTOM_VEHICLE_WEIGHT", 16000),
+        # Trust: open requests one resident account may have at once (0 = no limit),
+        # how close two homes' pins must be to be flagged as a possible duplicate,
+        # and whether auto-allocate waits for an admin to verify each request.
+        MAX_OPEN_REQUESTS=int(_float("MAX_OPEN_REQUESTS", 1)),
+        DUPLICATE_RADIUS_M=_float("DUPLICATE_RADIUS_M", 40),
+        REQUIRE_VERIFICATION=_bool("REQUIRE_VERIFICATION", False),
         # Multi-stop trips: riders must be within this distance of the most urgent stop.
         TRIP_RADIUS_KM=_float("TRIP_RADIUS_KM", 2.0),
         TRIP_MAX_STOPS=int(_float("TRIP_MAX_STOPS", 5)),

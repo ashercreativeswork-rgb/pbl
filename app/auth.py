@@ -255,6 +255,12 @@ def register():
         phone = normalise_phone(phone_raw)
         if phone is None:
             return error("Enter a valid mobile number, e.g. 98450 12345.", "phone", 400)
+        # One account per mobile number makes it harder to file the same
+        # shortage from several accounts.
+        taken = get_db().execute("SELECT 1 FROM users WHERE phone = ?", (phone,)).fetchone()
+        if taken is not None:
+            return error("That mobile number already has an account. Sign in instead.",
+                         "phone", 409)
 
     locality_id = None
     if locality:
