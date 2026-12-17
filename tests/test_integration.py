@@ -72,7 +72,8 @@ class TestFullWorkflow:
                           json={'status': 'en_route'})
         assert resp.status_code == 200
         resp = client.post(f'/api/deliveries/{delivery_id}/confirm',
-                          json={'actual_volume_l': 4000, 'confirmed_by': 'Test Recipient'})
+                          json={'actual_volume_l': 4000, 'confirmed_by': 'Test Recipient',
+                                'override_reason': 'GPS unavailable in test'})
         assert resp.status_code == 200
         assert resp.get_json()['delivery']['status'] == 'fulfilled'
 

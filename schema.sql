@@ -94,12 +94,41 @@ CREATE TABLE IF NOT EXISTS deliveries (
     route_duration_min REAL,
     route_geometry     TEXT,
     route_provider     TEXT,
+    trip_id            INTEGER,
+    stop_seq           INTEGER,
     actual_volume_l    INTEGER,
     confirmed_by       TEXT,
     assigned_at        TEXT    NOT NULL DEFAULT (datetime('now')),
     dispatched_at      TEXT,
     en_route_at        TEXT,
     delivered_at       TEXT
+);
+
+-- Proof of delivery: where the driver stood, a photo, and the resident's answer
+CREATE TABLE IF NOT EXISTS delivery_proofs (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id       INTEGER NOT NULL UNIQUE REFERENCES deliveries(id),
+    lat               REAL,
+    lng               REAL,
+    accuracy_m        REAL,
+    distance_m        REAL,
+    within_geofence   INTEGER NOT NULL DEFAULT 0,
+    override_reason   TEXT,
+    photo             TEXT,
+    resident_response TEXT CHECK (resident_response IN ('confirmed', 'disputed')),
+    resident_note     TEXT,
+    responded_at      TEXT,
+    created_at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Browser push subscriptions (Web Push, RFC 8030 / 8291 / 8292)
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    endpoint   TEXT    NOT NULL UNIQUE,
+    p256dh     TEXT    NOT NULL,
+    auth       TEXT    NOT NULL,
+    created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
 -- Append-only audit log (never UPDATE, never DELETE)
@@ -133,3 +162,4 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_req    ON deliveries(request_id);
 CREATE INDEX IF NOT EXISTS idx_audit_request     ON audit_log(request_id);
 CREATE INDEX IF NOT EXISTS idx_audit_time        ON audit_log(created_at);
 CREATE INDEX IF NOT EXISTS idx_ratelimit_bucket  ON rate_limit_hits(bucket, hit_at);
+CREATE INDEX IF NOT EXISTS idx_push_user        ON push_subscriptions(user_id);

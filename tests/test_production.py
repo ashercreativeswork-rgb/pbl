@@ -196,8 +196,11 @@ def test_history_bst_endpoint():
     _login(c, "admin-demo")
     did = c.post("/api/admin/allocate", json={"mode": "auto"}).get_json()["allocations"][0]["delivery_id"]
     _login(c, "operator-demo")
-    for s in ("dispatched", "en_route", "fulfilled"):
+    for s in ("dispatched", "en_route"):
         c.post(f"/api/deliveries/{did}/status", json={"status": s})
+    assert c.post(f"/api/deliveries/{did}/confirm", json={
+        "actual_volume_l": 3000, "confirmed_by": "Resident",
+        "override_reason": "GPS off in test"}).status_code == 200
     _login(c, "admin-demo")
     h = c.get("/api/admin/history?from=2000-01-01&to=2999-12-31").get_json()
     assert h["count"] == 1 and h["deliveries"][0]["id"] == did
@@ -300,14 +303,14 @@ def test_resident_can_withdraw_waiting_request_only():
 
 
 def test_tanker_claimed_twice_is_skipped():
-    from app.routes_admin import _persist_allocations
+    from app.routes_admin import _matches_to_trips, _persist_trips
     app, c = _client()
     _login(c, "resident-demo")
     a, b = _submit(c, locality="Kadri"), _submit(c, locality="Urwa")
     with app.test_request_context():
         from app import get_db
         t = get_db().execute("SELECT id FROM tankers ORDER BY id LIMIT 1").fetchone()["id"]
-        res, _ = _persist_allocations([
+        res, _, _ = _persist_trips(_matches_to_trips([
             {"request_id": a["id"], "tanker_id": t, "planned_l": 3000, "allocated_l": 3000, "pending_l": 0},
-            {"request_id": b["id"], "tanker_id": t, "planned_l": 3000, "allocated_l": 3000, "pending_l": 0}])
+            {"request_id": b["id"], "tanker_id": t, "planned_l": 3000, "allocated_l": 3000, "pending_l": 0}]))
     assert [r["request_id"] for r in res] == [a["id"]]

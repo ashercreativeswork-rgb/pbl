@@ -107,6 +107,62 @@
     return "";
   }
 
+  // ---------- Multi-stop trips ----------
+  function tripStops(d) {
+    if (d.trip_id == null) return [];
+    return allDeliveries.filter((x) => x.trip_id === d.trip_id)
+      .sort((a, b) => (a.stop_seq || 0) - (b.stop_seq || 0));
+  }
+
+  function tripBadge(d) {
+    const stops = tripStops(d);
+    if (stops.length < 2) return "";
+    return `<span class="badge badge-trip" title="One tanker load shared by ${stops.length} homes">` +
+      `Trip #${escapeHtml(d.trip_id)} · stop ${escapeHtml(d.stop_seq)} of ${stops.length}</span>`;
+  }
+
+  function tripNavUrl(d) {
+    // Google Maps directions through every stop still to visit, in order.
+    const left = tripStops(d).filter((x) => x.status !== "fulfilled" && x.dest_lat != null);
+    if (left.length < 2) return null;
+    const last = left[left.length - 1];
+    const via = left.slice(0, -1).map((x) => `${x.dest_lat},${x.dest_lng}`).join("|");
+    return "https://www.google.com/maps/dir/?api=1&destination=" + last.dest_lat + "," + last.dest_lng +
+      "&waypoints=" + encodeURIComponent(via) + "&travelmode=driving";
+  }
+
+  // ---------- Proof of delivery helpers ----------
+  function currentPosition() {
+    return new Promise((resolve) => {
+      if (!("geolocation" in navigator)) return resolve(null);
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: p.coords.accuracy }),
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+    });
+  }
+
+  function shrinkPhoto(file, maxSide = 1280, quality = 0.72) {
+    // Resize on the phone so a 4 MB camera photo becomes ~150 KB of JPEG.
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        let q = quality, out = canvas.toDataURL("image/jpeg", q);
+        while (out.length > 560000 && q > 0.35) { q -= 0.12; out = canvas.toDataURL("image/jpeg", q); }
+        resolve(out);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("That file isn't a photo.")); };
+      img.src = url;
+    });
+  }
+
   // ---------- Route & transition rendering ----------
   function renderRoutePanel(d) {
     const active = d.status !== "fulfilled";
@@ -119,6 +175,7 @@
         <div class="row" style="gap:var(--space-2);margin-top:var(--space-2);">
           <a class="btn btn-primary btn-sm" target="_blank" rel="noopener"
              href="${AquaMaps.navUrl(d.dest_lat, d.dest_lng)}">Start navigation</a>
+          ${tripNavUrl(d) ? `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="${tripNavUrl(d)}">Navigate whole trip</a>` : ""}
           <button type="button" class="btn btn-secondary btn-sm op-share-btn ${sharing ? "share-on" : ""}"
                   data-id="${escapeHtml(d.id)}">${sharing ? "Sharing live location ✓" : "Share live location"}</button>
           <button type="button" class="btn btn-secondary btn-sm op-reroute-btn" data-id="${escapeHtml(d.id)}">Recalculate route</button>
@@ -128,7 +185,7 @@
     return `
       <div class="route-panel">
         <div class="row" style="justify-content:space-between;">
-          <strong style="font-size:13px;">Route to ${escapeHtml(d.address || d.locality)}</strong>
+          <strong style="font-size:13px;">${d.stop_seq > 1 && tripStops(d).length > 1 ? "From the previous stop to" : "Route to"} ${escapeHtml(d.address || d.locality)}</strong>
           ${dist}
         </div>
         ${d.route_provider ? `<div class="provider-note">Routing: ${escapeHtml(d.route_provider)}</div>` : ""}
@@ -270,6 +327,10 @@
       : "";
 
     const controls = transitionControlModel(d.status, d.confirmed_by);
+    const nStops = tripStops(d).length;
+    if (nStops > 1 && d.status === "prioritized") {
+      controls[0].hint = `Leaves with all ${nStops} stops of trip #${d.trip_id} loaded.`;
+    }
     const buttonsHtml = controls
       .filter((btn) => btn.enabled)
       .map((btn) => {
@@ -299,7 +360,7 @@
               data-allocated="${escapeHtml(d.allocated_volume_l)}"
               novalidate>
           <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
-            <strong style="font-size:14px;">Confirm Delivery &amp; Record Volume</strong>
+            <strong style="font-size:14px;">What you handed over</strong>
             <span class="muted small">Max allocated: ${formatNumber(d.allocated_volume_l)} L</span>
           </div>
           <div class="grid grid-2" style="gap:var(--space-3);">
@@ -334,9 +395,25 @@
               <div class="field-error" id="err-confirmed-by-${escapeHtml(d.id)}"></div>
             </div>
           </div>
+          <div class="field mb-0" style="margin-top:var(--space-3);">
+            <label for="pod-photo-${escapeHtml(d.id)}">Photo of the handover <span class="muted small">(optional)</span></label>
+            <input class="input pod-photo-input" type="file" accept="image/*" capture="environment"
+                   id="pod-photo-${escapeHtml(d.id)}" data-error="err-photo-${escapeHtml(d.id)}">
+            <div class="small muted">The tank, the meter or the filled drums. Shrunk on your phone before it's sent.</div>
+            <img class="pod-preview hidden" id="pod-preview-${escapeHtml(d.id)}" alt="Photo to send">
+            <div class="field-error" id="err-photo-${escapeHtml(d.id)}"></div>
+          </div>
+          <div class="field mb-0 pod-reason hidden" id="pod-reason-wrap-${escapeHtml(d.id)}" style="margin-top:var(--space-3);">
+            <label for="pod-reason-${escapeHtml(d.id)}">Why are you confirming from here? <span aria-hidden="true">*</span></label>
+            <input class="input pod-reason-input" type="text" maxlength="200"
+                   id="pod-reason-${escapeHtml(d.id)}" placeholder="e.g. Lane too narrow, handed over at the main road"
+                   data-error="err-reason-${escapeHtml(d.id)}">
+            <div class="field-error" id="err-reason-${escapeHtml(d.id)}"></div>
+          </div>
+          <p class="small muted mb-0" style="margin-top:var(--space-2);">Your phone's location is checked against the drop point when you save.</p>
           <div class="row" style="justify-content:flex-end;margin-top:var(--space-3);">
             <button type="submit" class="btn btn-primary btn-sm confirm-submit-btn">
-              Confirm Fulfilled Delivery
+              Save and close job
             </button>
           </div>
         </form>
@@ -362,6 +439,7 @@
             <span class="badge">Request #${escapeHtml(d.request_id)}</span>
             <span class="badge badge-blue">${escapeHtml(d.locality)}${d.ward ? ` (${escapeHtml(d.ward)})` : ""}</span>
             ${partialBadge}
+            ${tripBadge(d)}
           </div>
           <span class="status-pill status-${escapeHtml(d.status)}">${escapeHtml(statusLabel(d.status))}</span>
         </div>
@@ -510,6 +588,28 @@
       const nameErr = $(`err-confirmed-by-${id}`);
 
       const touched = new WeakSet();
+      const photoInput = form.querySelector(".pod-photo-input");
+      const photoErr = $(`err-photo-${id}`);
+      const preview = $(`pod-preview-${id}`);
+      const reasonWrap = $(`pod-reason-wrap-${id}`);
+      const reasonInput = form.querySelector(".pod-reason-input");
+      const reasonErr = $(`err-reason-${id}`);
+      let photoData = null;
+
+      photoInput?.addEventListener("change", async () => {
+        photoData = null;
+        preview.classList.add("hidden");
+        setInputError(photoInput, photoErr, "");
+        const file = photoInput.files && photoInput.files[0];
+        if (!file) return;
+        try {
+          photoData = await shrinkPhoto(file);
+          preview.src = photoData;
+          preview.classList.remove("hidden");
+        } catch (err) {
+          setInputError(photoInput, photoErr, err.message);
+        }
+      });
 
       volInput?.addEventListener("blur", () => {
         touched.add(volInput);
@@ -549,12 +649,21 @@
           return;
         }
 
+        const reasonShown = !reasonWrap.classList.contains("hidden");
+        if (reasonShown && reasonInput.value.trim().length < 5) {
+          setInputError(reasonInput, reasonErr, "Give a short reason (5+ characters).");
+          reasonInput.focus();
+          return;
+        }
+
         const submitBtn = form.querySelector(".confirm-submit-btn");
         const originalText = submitBtn.textContent;
         submitBtn.disabled = true;
-        submitBtn.textContent = "Confirming...";
+        submitBtn.textContent = "Checking location...";
 
         try {
+          const pos = await currentPosition();
+          submitBtn.textContent = "Saving...";
           const resp = await fetch(`/api/deliveries/${id}/confirm`, {
             method: "POST",
             headers: {
@@ -564,6 +673,9 @@
             body: JSON.stringify({
               actual_volume_l: Number.parseInt(volInput.value.trim(), 10),
               confirmed_by: nameInput.value.trim(),
+              ...(pos || {}),
+              photo: photoData,
+              override_reason: reasonShown ? reasonInput.value.trim() : undefined,
             }),
           });
           const data = await resp.json().catch(() => ({}));
@@ -575,6 +687,12 @@
             } else if (data.field === "confirmed_by") {
               setInputError(nameInput, nameErr, data.error || "Invalid recipient name.");
               nameInput.focus();
+            } else if (data.field === "location") {
+              reasonWrap.classList.remove("hidden");
+              setInputError(reasonInput, reasonErr, data.error);
+              reasonInput.focus();
+            } else if (data.field === "photo") {
+              setInputError(photoInput, photoErr, data.error);
             }
             showGlobalAlert(data.error || "Failed to confirm delivery.", "error");
             return;

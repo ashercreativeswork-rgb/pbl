@@ -381,7 +381,8 @@
                    Delivered <strong>${formatNumber(d.actual_volume_l)} L</strong> ·
                    Confirmed by <strong>${escapeHtml(d.confirmed_by)}</strong>
                    ${d.delivered_at ? ` at ${AquaMaps.when(d.delivered_at)}` : ""}
-                 </div>`
+                 </div>
+                 <div class="proof-box" id="proof-${escapeHtml(d.id)}"></div>`
               : "";
 
             return `
@@ -392,7 +393,7 @@
                     <span class="badge badge-blue">Tanker ${escapeHtml(d.tanker_reg)} (${formatNumber(d.capacity_l)} L)</span>
                     ${partialBadge}
                   </div>
-                  <span class="status-pill ${statusPillClass(d.status)}">${escapeHtml((d.status === "prioritized" ? "Ready to go" : statusLabel(d.status)))}</span>
+                  <span class="status-pill ${statusPillClass(d.status)}">${escapeHtml((d.status === "prioritized" ? "Ready to go" : d.status === "cancelled" ? "Cancelled" : statusLabel(d.status)))}</span>
                 </div>
                 <div class="muted small">
                   Allocated: <strong>${formatNumber(d.allocated_volume_l)} L</strong> ·
@@ -413,7 +414,7 @@
       <div class="req-meta">
         <div class="row" style="gap:var(--space-2);">
           <strong>Request #${escapeHtml(req.id)} · ${escapeHtml(req.locality)}</strong>
-          ${rank ? `<span class="badge badge-blue">Priority Rank #${escapeHtml(rank)}</span>` : ""}
+          ${rank ? `<span class="badge badge-blue">Queue place #${escapeHtml(rank)}</span>` : ""}
         </div>
         <span class="status-pill ${statusPillClass(req.status)}">${escapeHtml(statusLabel(req.status))}</span>
       </div>
@@ -422,27 +423,27 @@
 
       <div class="detail-grid">
         <div class="detail-kv">
-          <div class="k">Priority Score</div>
+          <div class="k">Priority score</div>
           <div class="v">${req.priority_score !== null ? escapeHtml(req.priority_score) : "Pending"}</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Priority Rank</div>
-          <div class="v">${rank ? `#${escapeHtml(rank)}` : "Completed"}</div>
+          <div class="k">Queue place</div>
+          <div class="v">${rank ? `#${escapeHtml(rank)}` : req.status === "cancelled" ? "Withdrawn" : ["fulfilled", "delivered"].includes(req.status) ? "Delivered" : "—"}</div>
         </div>
         <div class="detail-kv">
           <div class="k">Severity (0–10)</div>
           <div class="v">${escapeHtml(req.severity)}</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Required Volume</div>
+          <div class="k">Water needed</div>
           <div class="v">${formatNumber(req.required_volume_l)} L</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Storage Remaining</div>
+          <div class="k">Storage left</div>
           <div class="v">${formatNumber(req.storage_remaining_l)} L</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Ward Population</div>
+          <div class="k">Ward population</div>
           <div class="v">${formatNumber(req.population_served)}</div>
         </div>
       </div>
@@ -459,6 +460,75 @@
 
     setVisibleSection("detail", "content");
     startTracking(req.id);
+  }
+
+  // ---------- Proof of delivery: what the driver recorded, and your answer ----------
+  function renderProof(d) {
+    const box = $(`proof-${d.id}`);
+    if (!box || d.status !== "fulfilled") return;
+    const p = d.proof || {};
+    const where = p.on_site
+      ? `<span class="badge badge-green">Confirmed at your drop point</span>`
+      : p.override_reason
+      ? `<span class="badge badge-amber">Confirmed away from your pin: ${escapeHtml(p.override_reason)}</span>`
+      : "";
+    const photo = p.has_photo
+      ? `<a href="/api/deliveries/${d.id}/proof/photo" target="_blank" rel="noopener">
+           <img class="pod-preview" src="/api/deliveries/${d.id}/proof/photo" alt="Driver's photo of the handover" loading="lazy"></a>`
+      : "";
+    let answer;
+    if (p.resident_response === "confirmed") {
+      answer = `<p class="small mb-0"><strong>You confirmed you received it.</strong> Thank you.</p>`;
+    } else if (p.resident_response === "disputed") {
+      answer = `<p class="small mb-0"><strong>You reported a problem:</strong> ${escapeHtml(p.resident_note || "")}. The city office has been told.</p>`;
+    } else {
+      answer = `
+        <p class="small" style="margin:var(--space-2) 0;">Did you get ${formatNumber(d.actual_volume_l)} L?</p>
+        <div class="row" style="gap:var(--space-2);">
+          <button type="button" class="btn btn-primary btn-sm" data-receipt="confirmed" data-id="${d.id}">Yes, I received it</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-receipt="disputed" data-id="${d.id}">Something's wrong</button>
+        </div>
+        <div class="dispute-form hidden" id="dispute-${d.id}" style="margin-top:var(--space-2);">
+          <label class="small" for="dispute-note-${d.id}">What went wrong?</label>
+          <input class="input" id="dispute-note-${d.id}" maxlength="300" placeholder="e.g. Only half the water came">
+          <button type="button" class="btn btn-secondary btn-sm" data-receipt="send-dispute" data-id="${d.id}" style="margin-top:var(--space-2);">Report problem</button>
+          <div class="field-error" id="dispute-err-${d.id}"></div>
+        </div>`;
+    }
+    const html = `<div class="row" style="gap:var(--space-2);margin-top:var(--space-2);">${where}</div>${photo}${answer}`;
+    if (box.dataset.rendered === html) return;   // keep focus/typing across refreshes
+    box.dataset.rendered = html;
+    box.innerHTML = html;
+    box.querySelectorAll("[data-receipt]").forEach((btn) => btn.addEventListener("click", () => onReceipt(btn)));
+  }
+
+  async function onReceipt(btn) {
+    const id = btn.dataset.id;
+    const kind = btn.dataset.receipt;
+    if (kind === "disputed") {
+      $(`dispute-${id}`).classList.remove("hidden");
+      $(`dispute-note-${id}`).focus();
+      return;
+    }
+    const body = kind === "confirmed" ? { response: "confirmed" }
+      : { response: "disputed", note: $(`dispute-note-${id}`).value.trim() };
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/deliveries/${id}/receipt`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = $(`dispute-err-${id}`);
+        if (err && kind !== "confirmed") err.textContent = data.error || "Couldn't send that.";
+        else alert(data.error || "Couldn't send that.");
+        return;
+      }
+      if (selectedRequestId) refreshTracking(selectedRequestId, false);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // ---------- Live tracking map ----------
@@ -496,10 +566,22 @@
     let live = false;
     (data.deliveries || []).forEach((d) => {
       if (d.status === "fulfilled") return;
-      const line = AquaMaps.drawRoute(trackMap, d.route_geometry,
+      // A later stop's stored route is the leg from the previous stop; only
+      // draw it once the tanker is heading to this home.
+      const line = d.stops_before > 0 ? null : AquaMaps.drawRoute(trackMap, d.route_geometry,
         { estimate: (d.route_provider || "").startsWith("estimate") });
       if (line) { trackLayers.push(line); fitList.push(line); }
-      if (d.tanker_position) {
+      if (d.stops_before > 0) {
+        statusHtml += `<span class="badge badge-trip">The tanker drops water at ${d.stops_before} ` +
+          `home${d.stops_before > 1 ? "s" : ""} nearby before yours</span> `;
+      }
+      if (d.tanker_position && d.stops_before > 0) {
+        live = true;
+        const t = L.marker([d.tanker_position.lat, d.tanker_position.lng],
+          { icon: AquaMaps.tankerIcon("T", true) }).bindPopup("Tanker " + escapeHtml(d.tanker_reg)).addTo(trackMap);
+        trackLayers.push(t); fitList.push(t);
+        statusHtml += `<span class="eta-chip">Tanker ${escapeHtml(d.tanker_reg)}: ${d.remaining_km} km away</span> `;
+      } else if (d.tanker_position) {
         live = true;
         const t = L.marker([d.tanker_position.lat, d.tanker_position.lng],
           { icon: AquaMaps.tankerIcon("T", true) }).bindPopup("Tanker " + escapeHtml(d.tanker_reg)).addTo(trackMap);
@@ -512,6 +594,7 @@
       }
     });
     $("track-status").innerHTML = statusHtml || '<span class="muted small">No tanker on the way yet.</span>';
+    (data.deliveries || []).forEach((d) => renderProof(d));
     if (firstLoad) AquaMaps.fit(trackMap, fitList);
     const active = ["allocated", "partial", "dispatched", "en_route", "prioritized", "requested"].includes(data.status);
     if (!active || !el.isConnected) stopTracking();

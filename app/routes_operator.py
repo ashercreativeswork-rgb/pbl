@@ -128,6 +128,8 @@ def _serialize_delivery(row) -> dict:
         "tanker_lat": row["tanker_lat"],
         "tanker_lng": row["tanker_lng"],
         "tanker_location_at": row["tanker_location_at"],
+        "trip_id": row["trip_id"],
+        "stop_seq": row["stop_seq"],
     }
 
 
@@ -165,14 +167,22 @@ def _record_audit(db, request_id: int, delivery_id: int, event: str, detail: str
     )
 
 
+def release_tanker_if_idle(db, tanker_id: int) -> None:
+    """Free a tanker once no delivery on it is still open (multi-stop trips
+    keep the tanker busy until the last stop is done or cancelled)."""
+    db.execute(
+        "UPDATE tankers SET status = 'available' WHERE id = ? AND NOT EXISTS ("
+        "SELECT 1 FROM deliveries WHERE tanker_id = ? "
+        "AND status IN ('prioritized', 'dispatched', 'en_route'))",
+        (tanker_id, tanker_id),
+    )
+
+
 def _finalize_delivery_side_effects(db, delivery_row) -> None:
     """Release the tanker and set the parent request's status after a delivery
     is fulfilled: fulfilled only when every live delivery is done and the
     demand is covered; still moving if another tanker is on the way."""
-    db.execute(
-        "UPDATE tankers SET status = 'available' WHERE id = ?",
-        (delivery_row["tanker_id"],),
-    )
+    release_tanker_if_idle(db, delivery_row["tanker_id"])
     rows = db.execute(
         "SELECT status, allocated_volume_l FROM deliveries "
         "WHERE request_id = ? AND status != 'cancelled'",
@@ -281,6 +291,11 @@ def update_status(delivery_id: int):
             400,
         )
 
+    if target == "fulfilled":
+        return jsonify({"error": "Confirm deliveries with the litres handed over "
+                                 "(POST /api/deliveries/<id>/confirm).",
+                        "field": "status"}), 400
+
     current = row["status"]
     expected_next = ALLOWED_TRANSITIONS.get(current)
     if target != expected_next:
@@ -308,6 +323,24 @@ def update_status(delivery_id: int):
         (target, user_id, delivery_id),
     )
 
+    trip_mates = []
+    if target == "dispatched" and row["trip_id"] is not None:
+        # Leaving the depot dispatches every stop of the trip at once.
+        trip_mates = db.execute(
+            "SELECT id, request_id FROM deliveries WHERE trip_id = ? AND id != ? "
+            "AND status = 'prioritized'", (row["trip_id"], delivery_id)).fetchall()
+        for mate in trip_mates:
+            db.execute(
+                "UPDATE deliveries SET status = 'dispatched', "
+                "dispatched_at = COALESCE(dispatched_at, datetime('now')), "
+                "operator_id = COALESCE(operator_id, ?) WHERE id = ?",
+                (user_id, mate["id"]))
+            db.execute(
+                "UPDATE requests SET status = 'dispatched', updated_at = datetime('now') "
+                "WHERE id = ?", (mate["request_id"],))
+            _record_audit(db, mate["request_id"], mate["id"], "dispatched",
+                          f"Delivery #{mate['id']} ({row['tanker_reg']}) left with trip "
+                          f"#{row['trip_id']}.")
     if target in ("dispatched", "en_route"):
         db.execute(
             "UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?",
@@ -325,6 +358,12 @@ def update_status(delivery_id: int):
     )
     db.commit()
     sync_request(db, row["request_id"])
+    for mate in trip_mates:
+        sync_request(db, mate["request_id"])
+        notify.notify_request_owner(
+            db, mate["request_id"],
+            f"tanker {row['tanker_reg']} has left with your water. It has a few stops "
+            "on the way; follow it on the map.")
     if target == "dispatched":
         eta = row["route_duration_min"]
         notify.notify_request_owner(
@@ -419,6 +458,12 @@ def confirm_delivery(delivery_id: int):
             400,
         )
 
+    from app.routes_proof import ProofError, build_proof, save_proof
+    try:
+        proof = build_proof(payload, row["dest_lat"], row["dest_lng"])
+    except ProofError as exc:
+        return jsonify({"error": str(exc), "field": exc.field}), 400
+
     db.execute(
         """
         UPDATE deliveries
@@ -432,19 +477,29 @@ def confirm_delivery(delivery_id: int):
         (actual_volume_l, confirmed_by, user_id, delivery_id),
     )
 
+    save_proof(db, delivery_id, proof)
     _finalize_delivery_side_effects(db, row)
+    where = (f"on site ({proof['distance_m']:,.0f} m from the pin)" if proof["within_geofence"]
+             else f"OFF SITE: {proof['override_reason']}"
+             + (f" ({proof['distance_m']:,.0f} m away)" if proof["distance_m"] is not None else ""))
     _record_audit(
         db,
         row["request_id"],
         delivery_id,
         "fulfilled",
-        f"Delivery #{delivery_id} fulfilled: {actual_volume_l:,} L confirmed by {confirmed_by}.",
+        f"Delivery #{delivery_id} fulfilled: {actual_volume_l:,} L confirmed by {confirmed_by}, "
+        f"{where}{', photo taken' if proof['photo'] else ''}.",
     )
     db.commit()
     sync_request(db, row["request_id"])
+    if not proof["within_geofence"]:
+        notify.notify_admins(
+            db, f"Delivery #{delivery_id} was confirmed away from the drop point: "
+                f"{proof['override_reason']}")
     notify.notify_request_owner(
         db, row["request_id"],
-        f"{actual_volume_l:,} L delivered and confirmed by {confirmed_by}.")
+        f"{actual_volume_l:,} L delivered and confirmed by {confirmed_by}. "
+        "Open AquaPriority to confirm you received it.")
 
     updated = _fetch_delivery(db, delivery_id)
     return jsonify({"delivery": _serialize_delivery(updated)}), 200

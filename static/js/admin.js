@@ -25,6 +25,8 @@ const PILL_CLASS = {
   available: "status-fulfilled",
   assigned: "status-dispatched",
   maintenance: "status-cancelled",
+  receipt_confirmed: "status-fulfilled",
+  disputed: "status-cancelled",
 };
 const PILL_LABEL = {
   requested: "Received",
@@ -37,6 +39,8 @@ const PILL_LABEL = {
   cancelled: "Cancelled",
   submitted: "Submitted",
   rerouted: "Rerouted",
+  receipt_confirmed: "Resident confirmed",
+  disputed: "Disputed",
 };
 
 function esc(value) {
@@ -285,7 +289,7 @@ async function loadFleet() {
     $("fleet-body").innerHTML = rows.map((t) => `
       <tr>
         <td class="mono">${esc(t.reg_no)}${t.driver_name ? `<div class="small muted">${esc(t.driver_name)}</div>` : ""}</td>
-        <td>${litres(t.capacity_l)}</td>
+        <td class="nowrap">${litres(t.capacity_l)}</td>
         <td>
           <select class="input fleet-operator" data-id="${t.id}" aria-label="Operator for ${esc(t.reg_no)}">
             ${opOptions(t.operator_id)}
@@ -363,6 +367,19 @@ async function patchTankerStatus(sel) {
 }
 
 // ---------- delivery monitor ----------------------------------------------
+/** Proof of delivery at a glance: where it was confirmed, photo, resident's answer. */
+function proofCell(d) {
+  const p = d.proof;
+  if (!p) return d.status === "fulfilled" ? '<span class="muted">none</span>' : "";
+  const parts = [];
+  if (p.on_site) parts.push(`<span class="badge badge-green" title="${p.distance_m != null ? Math.round(p.distance_m) + " m from the pin" : ""}">On site</span>`);
+  else if (p.override_reason) parts.push(`<span class="badge badge-amber" title="${esc(p.override_reason)}">Off site${p.distance_m != null ? ` · ${Math.round(p.distance_m)} m` : ""}</span><div class="muted">${esc(p.override_reason)}</div>`);
+  if (p.has_photo) parts.push(`<a href="/api/deliveries/${d.id}/proof/photo" target="_blank" rel="noopener">Photo</a>`);
+  if (p.resident_response === "confirmed") parts.push('<span class="badge badge-green">Resident: received</span>');
+  if (p.resident_response === "disputed") parts.push(`<span class="badge badge-red" title="${esc(p.resident_note || "")}">Disputed</span><div class="muted">${esc(p.resident_note || "")}</div>`);
+  return parts.join(" ");
+}
+
 async function loadDeliveries() {
   setState("deliveries", "loading", "Loading deliveries…");
   try {
@@ -382,11 +399,13 @@ async function loadDeliveries() {
         <td>${litres(d.allocated_volume_l)}${d.partial
           ? ' <span class="badge badge-yellow">partial</span>' : ""}</td>
         <td class="small">${d.route_distance_km != null
-          ? `${Number(d.route_distance_km).toFixed(1)} km${d.route_duration_min != null ? `, ~${Math.round(d.route_duration_min)} min` : ""}<div class="muted">to ${esc(d.locality || "")}</div>`
+          ? `${Number(d.route_distance_km).toFixed(1)} km${d.route_duration_min != null ? `, ~${Math.round(d.route_duration_min)} min` : ""}<div class="muted">to ${esc(d.locality || "")}</div>` +
+            (d.trip_size > 1 ? `<span class="badge badge-trip">Trip #${d.trip_id} · stop ${d.stop_seq}/${d.trip_size}</span>` : "")
           : "—"}</td>
         <td>${pill(d.status, "delivery")}</td>
         <td class="small">${when(d.assigned_at)}</td>
         <td class="small">${when(d.delivered_at)}</td>
+        <td class="small">${proofCell(d)}</td>
         <td>${["prioritized", "dispatched", "en_route"].includes(d.status)
           ? `<button class="btn btn-danger btn-sm" type="button" data-cancel="${d.id}">Cancel</button>` : ""}</td>
       </tr>`).join("");
@@ -435,7 +454,13 @@ function renderAllocResult(data) {
     return `<div>• Request #${a.request_id} → ` +
       `<span class="mono">${esc(a.tanker_reg)}</span>: ` +
       `${covered}${pending}${route}</div>`;
-  });
+  }).join("");
+  const trips = (data.trips || []).filter((t) => t.stops > 1);
+  if (trips.length) {
+    html += `<div style="margin-top:6px;"><strong>Shared loads:</strong> ` + trips.map((t) =>
+      `${esc(t.tanker_reg)} carries ${litres(t.load_l)} of ${litres(t.capacity_l)} to ${t.stops} homes` +
+      ` (${Number(t.route_km).toFixed(1)} km, ~${Math.round(t.route_min)} min)`).join("; ") + `</div>`;
+  }
   if (partials.length) {
     html += `<div style="color:#b26a00;"><strong>⚠ ${partials.length}` +
       ` request(s) still pending</strong> — they stay on the ranked ` +
@@ -465,7 +490,8 @@ async function postAllocate(payload, button) {
     });
     renderAllocResult(data);
     showAlert("page-alert", "success",
-      `Allocation saved — ${data.allocations.length} tanker run(s).`);
+      `Allocation saved: ${(data.trips || []).length} tanker trip(s) covering ` +
+      `${data.allocations.length} request(s).`);
     await Promise.all([
       loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(),
       loadAudit(), loadMap(),
@@ -758,7 +784,8 @@ function fillMoveTargets() {
     `<optgroup label="Tanker bases">` + mapData.tankers.map((t) =>
       `<option value="tanker:${t.id}">${esc(t.reg_no)}</option>`).join("") + `</optgroup>`;
   sel.value = keep;
-  $("move-hint").textContent = sel.value ? "Now click the correct spot on the map." : "";
+  // Keep a "Location saved." / error message; only prompt while a target is picked.
+  if (sel.value) $("move-hint").textContent = "Now click the correct spot on the map.";
 }
 
 async function onMapClickMove(e) {
@@ -778,6 +805,34 @@ async function onMapClickMove(e) {
     $("move-hint").textContent = "Location saved.";
     loadMap();
   } catch (err) { $("move-hint").textContent = err.message; }
+}
+
+// ---------- shortage heatmap ------------------------------------------------
+let heat = null;
+
+async function loadHeatmap() {
+  const days = $("heat-range").value;
+  const panel = $("heat-panel");
+  if (!days || !adminMap) {
+    if (heat) { adminMap.removeLayer(heat); heat = null; }
+    panel.classList.add("hidden");
+    return;
+  }
+  try {
+    const data = await getJSON(`/api/admin/heatmap?days=${days}`);
+    if (!heat) heat = AquaMaps.heatLayer(data.points).addTo(adminMap);
+    else heat.setPoints(data.points);
+    panel.classList.remove("hidden");
+    const span = { 7: "7 days", 30: "30 days", 90: "90 days", 365: "year" }[days];
+    $("heat-summary").textContent = data.count
+      ? `${data.count} request${data.count === 1 ? "" : "s"} in the last ${span}. Where shortages come up most:`
+      : `No requests in the last ${span}.`;
+    $("heat-list").innerHTML = data.localities.map((l) =>
+      `<li><strong>${esc(l.name)}</strong> · ${l.requests} request${l.requests === 1 ? "" : "s"}, ${litres(l.litres)}</li>`).join("");
+  } catch (err) {
+    $("heat-summary").textContent = "Heatmap unavailable: " + err.message;
+    panel.classList.remove("hidden");
+  }
 }
 
 // ---------- boot -----------------------------------------------------------
@@ -800,6 +855,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { rootMargin: "-90px 0px -60% 0px" });
     railLinks.forEach((a) => { const t = document.querySelector(a.getAttribute("href")); if (t) io.observe(t); });
   }
+  $("heat-range").addEventListener("change", loadHeatmap);
   $("move-target").addEventListener("change", () => {
     $("move-hint").textContent = $("move-target").value ? "Now click the correct spot on the map." : "";
   });

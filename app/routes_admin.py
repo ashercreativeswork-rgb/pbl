@@ -184,6 +184,17 @@ def _delivery_dict(row):
         "locality": row["locality"],
         "dest_lat": row["dest_lat"],
         "dest_lng": row["dest_lng"],
+        "trip_id": row["trip_id"],
+        "stop_seq": row["stop_seq"],
+        "trip_size": row["trip_size"] if "trip_size" in row.keys() else None,
+        "proof": ({
+            "on_site": bool(row["within_geofence"]),
+            "distance_m": row["proof_distance_m"],
+            "override_reason": row["override_reason"],
+            "has_photo": bool(row["has_photo"]),
+            "resident_response": row["resident_response"],
+            "resident_note": row["resident_note"],
+        } if "proof_id" in row.keys() and row["proof_id"] is not None else None),
     }
 
 
@@ -252,10 +263,16 @@ def _fetch_deliveries(status=None):
     db = get_db()
     sql = ("SELECT d.*, t.reg_no AS tanker_reg, t.capacity_l, "
            "l.name AS locality, COALESCE(r.lat, l.lat) AS dest_lat, "
-           "COALESCE(r.lng, l.lng) AS dest_lng "
+           "COALESCE(r.lng, l.lng) AS dest_lng, "
+           "(SELECT COUNT(*) FROM deliveries x WHERE x.trip_id = d.trip_id "
+           " AND x.status != 'cancelled') AS trip_size, "
+           "p.id AS proof_id, p.within_geofence, p.distance_m AS proof_distance_m, "
+           "p.override_reason, CASE WHEN p.photo IS NULL THEN 0 ELSE 1 END AS has_photo, "
+           "p.resident_response, p.resident_note "
            "FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
            "JOIN requests r ON r.id = d.request_id "
-           "JOIN localities l ON l.id = r.locality_id")
+           "JOIN localities l ON l.id = r.locality_id "
+           "LEFT JOIN delivery_proofs p ON p.delivery_id = d.id")
     params = []
     if status:
         sql += " WHERE d.status = ?"
@@ -545,116 +562,148 @@ _REQ_SQL = ("SELECT r.*, l.name AS locality, l.lat AS loc_lat, l.lng AS loc_lng 
             "FROM requests r JOIN localities l ON l.id = r.locality_id")
 
 
-def _persist_allocations(matches):
-    """Write allocations to the DB — API.md §Admin auto-allocate step 3.
+def _persist_trips(trips):
+    """Write planned trips to the DB (API.md §Admin auto-allocate step 3).
 
-    Per match: insert a `deliveries` row (status `prioritized`), set the
-    tanker `assigned`, set the request `allocated` (or `partial` when
-    pending_l > 0) and append audit event `allocated`.
-    Returns (allocations, partial) exactly as API.md documents.
+    Per trip: claim the tanker atomically (skip the trip if someone else
+    got it first). Per stop, in visiting order: insert a `deliveries` row
+    (status `prioritized`) whose route is the leg from the previous stop
+    (or the tanker's start), set the request `allocated` (or `partial`)
+    and append audit event `allocated`. Stops of one trip share `trip_id`
+    (the id of the trip's first delivery) and carry `stop_seq` 1..n.
+    Returns (allocations, partial, trip_summaries).
     """
     db = get_db()
-    results, partials = [], []
-    for match in matches:
-        request_id = match["request_id"]
-        tanker_id = match["tanker_id"]
-        planned = int(match["planned_l"])
-        allocated = int(match["allocated_l"])
-        pending = int(match.get("pending_l", planned - allocated))
-        fulfilled = bool(match.get("fulfilled", allocated == planned))
-
-        req = db.execute(_REQ_SQL + " WHERE r.id = ?", (request_id,)).fetchone()
+    results, partials, summaries = [], [], []
+    for trip in trips:
         tanker = db.execute("SELECT * FROM tankers WHERE id = ?",
-                            (tanker_id,)).fetchone()
-        if req is None or tanker is None or allocated <= 0:
-            continue                        # nothing to record
-
+                            (trip["tanker_id"],)).fetchone()
+        stops = [s for s in trip["stops"] if int(s["allocated_l"]) > 0]
+        if tanker is None or not stops:
+            continue
+        reqs = {}
+        for stop in stops:
+            row = db.execute(_REQ_SQL + " WHERE r.id = ?", (stop["request_id"],)).fetchone()
+            if row is not None:
+                reqs[stop["request_id"]] = row
+        stops = [s for s in stops if s["request_id"] in reqs]
+        if not stops:
+            continue
         # Claim the tanker atomically: if another admin grabbed it a moment
-        # ago, the UPDATE matches no row and we skip this match.
+        # ago, the UPDATE matches no row and we skip this trip.
         claimed = db.execute(
             "UPDATE tankers SET status = 'assigned' WHERE id = ? AND status = 'available'",
-            (tanker_id,))
+            (tanker["id"],))
         if claimed.rowcount != 1:
             continue
 
-        rt = _route_for(tanker, req)
-        route_km = rt["distance_km"]
-        route_path = f"{tanker['reg_no']} -> {req['locality']}"
-        delivery_id = db.insert(
-            "INSERT INTO deliveries (request_id, tanker_id, operator_id, "
-            "planned_volume_l, allocated_volume_l, status, route_path, "
-            "route_distance_km, route_duration_min, route_geometry, route_provider) "
-            "VALUES (?, ?, ?, ?, ?, 'prioritized', ?, ?, ?, ?, ?)",
-            (request_id, tanker_id, tanker["operator_id"], planned, allocated,
-             route_path, route_km, rt["duration_min"],
-             json.dumps(rt["coords"]), rt["provider"]))
-
-        db.execute(
-            "UPDATE requests SET status = ?, updated_at = datetime('now') "
-            "WHERE id = ?",
-            ("partial" if pending > 0 else "allocated", request_id))
-
-        detail = f"tanker {tanker['reg_no']}: {allocated}/{planned} L"
-        if pending > 0:
-            detail += f", {pending} L pending"
-        detail += (f", route {route_km} km / ~{rt['duration_min']:.0f} min "
-                   f"via {rt['provider']}")
-        db.execute(
-            "INSERT INTO audit_log (request_id, delivery_id, event, detail)"
-            " VALUES (?, ?, 'allocated', ?)",
-            (request_id, delivery_id, detail))
-
-        results.append({
-            "delivery_id": delivery_id,
-            "request_id": request_id,
-            "tanker_id": tanker_id,
-            "tanker_reg": tanker["reg_no"],
-            "planned_l": planned,
-            "allocated_l": allocated,
-            "fulfilled": fulfilled,
-            "pending_l": pending,
-            "route_path": route_path,
-            "route_distance_km": route_km,
-            "route_duration_min": rt["duration_min"],
-            "route_provider": rt["provider"],
+        multi = len(stops) > 1
+        trip_id, here = None, _tanker_origin(tanker)
+        trip_km = trip_min = 0.0
+        for seq, stop in enumerate(stops, start=1):
+            req = reqs[stop["request_id"]]
+            planned, allocated = int(stop["planned_l"]), int(stop["allocated_l"])
+            pending = int(stop.get("pending_l", planned - allocated))
+            dest = _request_point(req)
+            rt = road_route(here, dest)
+            here = dest
+            trip_km += rt["distance_km"] or 0
+            trip_min += rt["duration_min"] or 0
+            route_path = (f"{tanker['reg_no']} -> {req['locality']}" if not multi else
+                          f"{tanker['reg_no']} stop {seq}/{len(stops)} -> {req['locality']}")
+            delivery_id = db.insert(
+                "INSERT INTO deliveries (request_id, tanker_id, operator_id, "
+                "planned_volume_l, allocated_volume_l, status, route_path, "
+                "route_distance_km, route_duration_min, route_geometry, route_provider, "
+                "trip_id, stop_seq) "
+                "VALUES (?, ?, ?, ?, ?, 'prioritized', ?, ?, ?, ?, ?, ?, ?)",
+                (req["id"], tanker["id"], tanker["operator_id"], planned, allocated,
+                 route_path, rt["distance_km"], rt["duration_min"],
+                 json.dumps(rt["coords"]), rt["provider"], trip_id, seq))
+            if trip_id is None:
+                trip_id = delivery_id
+                db.execute("UPDATE deliveries SET trip_id = ? WHERE id = ?",
+                           (trip_id, delivery_id))
+            db.execute(
+                "UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                ("partial" if pending > 0 else "allocated", req["id"]))
+            detail = f"tanker {tanker['reg_no']}: {allocated}/{planned} L"
+            if pending > 0:
+                detail += f", {pending} L pending"
+            if multi:
+                detail += f", stop {seq} of {len(stops)} on trip #{trip_id}"
+            detail += (f", route {rt['distance_km']} km / ~{rt['duration_min']:.0f} min "
+                       f"via {rt['provider']}")
+            db.execute(
+                "INSERT INTO audit_log (request_id, delivery_id, event, detail)"
+                " VALUES (?, ?, 'allocated', ?)", (req["id"], delivery_id, detail))
+            results.append({
+                "delivery_id": delivery_id, "request_id": req["id"],
+                "tanker_id": tanker["id"], "tanker_reg": tanker["reg_no"],
+                "planned_l": planned, "allocated_l": allocated,
+                "fulfilled": pending == 0, "pending_l": pending,
+                "route_path": route_path, "route_distance_km": rt["distance_km"],
+                "route_duration_min": rt["duration_min"], "route_provider": rt["provider"],
+                "trip_id": trip_id, "stop_seq": seq,
+            })
+            if pending > 0:
+                partials.append({"request_id": req["id"], "pending_l": pending})
+        summaries.append({
+            "trip_id": trip_id, "tanker_reg": tanker["reg_no"], "stops": len(stops),
+            "load_l": sum(int(s["allocated_l"]) for s in stops),
+            "capacity_l": int(tanker["capacity_l"]),
+            "route_km": round(trip_km, 2), "route_min": round(trip_min, 1),
+            "straight_km": trip.get("km"), "straight_km_unordered": trip.get("km_unordered"),
+            "operator_id": tanker["operator_id"],
         })
-        if pending > 0:
-            partials.append({"request_id": request_id, "pending_l": pending})
     db.commit()
     for res in results:
         sync_request(db, res["request_id"])
         notify.notify_request_owner(
             db, res["request_id"],
             f"tanker {res['tanker_reg']} assigned to request #{res['request_id']} "
-            f"({res['allocated_l']:,} L). We'll text you when it leaves.")
-    return results, partials
+            f"({res['allocated_l']:,} L). We'll tell you when it leaves.")
+    for trip in summaries:
+        n = trip["stops"]
+        notify.notify_operator(
+            db, trip.pop("operator_id"),
+            f"New job for {trip['tanker_reg']}: {n} stop{'s' if n > 1 else ''}, "
+            f"{trip['load_l']:,} L. Open AquaPriority to start.")
+    return results, partials, summaries
+
+
+def _matches_to_trips(matches):
+    """One-stop trips from allocate() matches (manual allocation)."""
+    return [{"tanker_id": m["tanker_id"], "stops": [m]} for m in matches]
 
 
 def _auto_allocate():
-    """Greedy match over the ranked board (API.md §Admin steps 1-5)."""
+    """Plan multi-stop trips over the ranked board (algorithms/trip_planner.py)."""
+    from algorithms.trip_planner import plan_trips
+
     db = get_db()
     ranked = _ranked_requests(ALLOCATABLE_STATUSES)
+    points = {r["id"]: _request_point(r) for r in db.execute(_REQ_SQL).fetchall()}
     reqs = []
     for req in ranked:
         remaining = _remaining_demand(
             db, req["id"], req["required_volume_l"], req["status"])
         if remaining <= 0:      # already fully covered elsewhere
             continue
-        reqs.append({**req, "required_volume_l": remaining})
+        reqs.append({"id": req["id"], "required_volume_l": remaining,
+                     "point": points[req["id"]]})
 
     tanker_rows = db.execute(
         "SELECT * FROM tankers WHERE status = 'available' "
         "ORDER BY capacity_l DESC").fetchall()
-    tankers = [_tanker_dict(r) for r in tanker_rows]
-    origins = {r["id"]: _tanker_origin(r) for r in tanker_rows}
-    points = {r["id"]: _request_point(r) for r in db.execute(_REQ_SQL).fetchall()}
-
-    def distance(req, tanker):
-        return haversine_km(origins[tanker["id"]], points[req["id"]])
-
-    matches = _greedy_match(reqs, tankers, distance) if reqs and tankers else []
-    allocations, partials = _persist_allocations(matches)
-    return jsonify({"allocations": allocations, "partial": partials})
+    tankers = [{"id": r["id"], "capacity_l": r["capacity_l"], "status": "available",
+                "origin": _tanker_origin(r)} for r in tanker_rows]
+    cfg = current_app.config
+    trips = (plan_trips(reqs, tankers, radius_km=cfg.get("TRIP_RADIUS_KM", 2.0),
+                        max_stops=cfg.get("TRIP_MAX_STOPS", 5))
+             if reqs and tankers else [])
+    allocations, partials, summaries = _persist_trips(trips)
+    return jsonify({"allocations": allocations, "partial": partials, "trips": summaries})
 
 
 def _manual_allocate(data):
@@ -694,8 +743,8 @@ def _manual_allocate(data):
     req = _request_dict(req_row)
     req["required_volume_l"] = remaining
     matches = _greedy_match([req], [_tanker_dict(tanker_row)])
-    allocations, partials = _persist_allocations(matches)
-    return jsonify({"allocations": allocations, "partial": partials})
+    allocations, partials, summaries = _persist_trips(_matches_to_trips(matches))
+    return jsonify({"allocations": allocations, "partial": partials, "trips": summaries})
 
 
 @admin_bp.route("/api/admin/allocate", methods=["POST"])
@@ -998,6 +1047,41 @@ def api_map():
     })
 
 
+@admin_bp.route("/api/admin/heatmap")
+@login_required
+@role_required("admin")
+def api_heatmap():
+    """Where shortages cluster: every request filed in the last `days` days.
+
+    Answers {points: [[lat, lng, weight], ...], localities: [{name, requests,
+    litres}], days}. Weight grows with the litres asked for (1,000 L = 0.25,
+    capped at 1), so one big shortage counts more than a small top-up.
+    Withdrawn requests are left out.
+    """
+    try:
+        days = int(request.args.get("days", 30))
+    except ValueError:
+        return _err("days must be a whole number", "days")
+    if days not in (7, 30, 90, 365):
+        return _err("days must be 7, 30, 90 or 365", "days")
+    from datetime import timedelta
+    from app.db import parse_ts, utc_now
+    since = (parse_ts(utc_now()) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    db = get_db()
+    rows = db.execute(
+        _REQ_SQL + " WHERE r.created_at >= ? AND r.status != 'cancelled'", (since,)).fetchall()
+    points, by_loc = [], {}
+    for r in rows:
+        lat, lng = _request_point(r)
+        litres = int(r["required_volume_l"] or 0)
+        points.append([round(lat, 5), round(lng, 5), round(min(1.0, litres / 4000.0), 3)])
+        agg = by_loc.setdefault(r["locality"], {"name": r["locality"], "requests": 0, "litres": 0})
+        agg["requests"] += 1
+        agg["litres"] += litres
+    top = sorted(by_loc.values(), key=lambda a: (-a["requests"], -a["litres"], a["name"]))
+    return jsonify({"days": days, "points": points, "localities": top[:8], "count": len(points)})
+
+
 @admin_bp.route("/api/admin/history")
 @login_required
 @role_required("admin")
@@ -1048,7 +1132,8 @@ def api_delivery_cancel(delivery_id):
         db.rollback()
         return _err("this local database predates cancellations; delete aqua.db and "
                     "restart to recreate it", code=409)
-    db.execute("UPDATE tankers SET status = 'available' WHERE id = ?", (row["tanker_id"],))
+    from app.routes_operator import release_tanker_if_idle
+    release_tanker_if_idle(db, row["tanker_id"])
     other = db.execute(
         "SELECT COALESCE(SUM(allocated_volume_l), 0) FROM deliveries "
         "WHERE request_id = ? AND status != 'cancelled'", (row["request_id"],)).fetchone()[0]

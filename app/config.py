@@ -76,6 +76,14 @@ def load(app) -> None:
         TOMTOM_API_KEY=os.environ.get("TOMTOM_API_KEY", ""),
         # Loaded tanker weight in kg, used for truck routing (10,000 L water ≈ 10 t + vehicle).
         TOMTOM_VEHICLE_WEIGHT=_float("TOMTOM_VEHICLE_WEIGHT", 16000),
+        # Multi-stop trips: riders must be within this distance of the most urgent stop.
+        TRIP_RADIUS_KM=_float("TRIP_RADIUS_KM", 2.0),
+        TRIP_MAX_STOPS=int(_float("TRIP_MAX_STOPS", 5)),
+        # Proof of delivery: the driver must confirm within this distance of the pin.
+        POD_GEOFENCE_M=_float("POD_GEOFENCE_M", 150),
+        VAPID_PUBLIC_KEY=os.environ.get("VAPID_PUBLIC_KEY", ""),
+        VAPID_PRIVATE_KEY=os.environ.get("VAPID_PRIVATE_KEY", ""),
+        VAPID_SUBJECT=os.environ.get("VAPID_SUBJECT", ""),
         OSRM_URL=os.environ.get("OSRM_URL", "https://router.project-osrm.org"),
         USE_PUBLIC_OSRM=_bool("USE_PUBLIC_OSRM", True),
         NOMINATIM_URL=os.environ.get("NOMINATIM_URL",

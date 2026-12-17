@@ -28,7 +28,11 @@ follow the tanker live on a map.
    | `SECRET_KEY` | **Yes** | 48+ random chars: `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
    | `DATABASE_URL` | **Yes** | Set by the Neon integration (or paste any Postgres URL) |
    | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | **Yes** (first deploy) | Your admin login, created on first start |
-   | `ORS_API_KEY` | Strongly recommended | Truck routing, ETA, address search. Free: [account.heigit.org](https://account.heigit.org) |
+   | `TOMTOM_API_KEY` | Strongly recommended | Truck routing with live traffic, ETA, address search. Free: [developer.tomtom.com](https://developer.tomtom.com) |
+   | `ORS_API_KEY` | Optional | Second truck-routing provider. Free: [account.heigit.org](https://account.heigit.org) |
+   | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Recommended | Free browser push notifications. Generate with `python scripts/generate_vapid_keys.py`; the subject is `mailto:` plus your email |
+   | `POD_GEOFENCE_M` | Optional | How close (metres) a driver must be to confirm without giving a reason. Default 150 |
+   | `TRIP_RADIUS_KM` / `TRIP_MAX_STOPS` | Optional | Shared loads: how far apart homes on one trip may be (default 2 km) and how many stops (default 5) |
    | `CONTACT_EMAIL` | Recommended | Your email, required by OpenStreetMap's Nominatim usage policy |
    | `DEPOT_LAT` / `DEPOT_LNG` / `DEPOT_NAME` | Recommended | Where your tankers are based |
    | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | Optional | SMS alerts to residents |
@@ -50,6 +54,8 @@ Demo accounts and demo tankers are **never** created in production (`SEED_DEMO_D
 | **OpenRouteService** | Free key | Truck-specific optimal route, distance, ETA, address search | Falls back to OSRM, then to a straight-line estimate |
 | **OSRM public server** | No | Car route fallback | Disable with `USE_PUBLIC_OSRM=false` for strict production; it is a fair-use demo server |
 | **Nominatim** | No (needs `CONTACT_EMAIL`) | Address search fallback | — |
+| **TomTom** | Free key | Truck route with live traffic, ETA, address search (tried first) | Falls back to OpenRouteService, then OSRM, then an estimate |
+| **Web Push (VAPID)** | Free, you generate it | Notifications on phones and computers: tanker assigned, left, delivered; new jobs for drivers; disputes for admins | No push; the "alerts" bell stays hidden |
 | **Twilio** | Paid account | SMS: tanker assigned / dispatched with ETA / delivered | No SMS; everything else works |
 | **Neon Postgres** | Free tier | The database | App refuses to start in production |
 
@@ -69,7 +75,7 @@ Each line prints PASS, FAIL (with the reason) or SKIP (key not set).
 ## Run locally
 
 ```bash
-git clone https://github.com/deon-joshwa/pbl.git && cd pbl
+git clone https://github.com/ashercreativeswork-rgb/pbl.git && cd pbl
 pip install -r requirements.txt
 python run.py                       # http://127.0.0.1:5000
 ```
@@ -89,11 +95,15 @@ SQLite and Postgres 16 on every push (`.github/workflows/ci.yml`).
 Resident submits (map pin) ─► FIFO intake queue ─► severity + wait time ─► max-heap priority
                                                                              │
 Admin: Auto-allocate ◄───────────────────────────────────────────────────────┘
-   best-fit tanker (smallest that covers the demand, nearest on ties)
-   ─► road route depot/tanker → pin (OpenRouteService HGV ▸ OSRM ▸ estimate)
-   ─► delivery saved with route line, km, ETA ─► SMS to resident
-Operator: Dispatched ─► phone shares GPS every 15 s ─► En route ─► Confirm volume
+   trip planner: most urgent request first, nearby smaller ones share its tanker
+   (best-fit tanker; stops ordered by nearest neighbour + 2-opt)
+   ─► road route for each leg (TomTom truck ▸ OpenRouteService HGV ▸ OSRM ▸ estimate)
+   ─► deliveries saved with route line, km, ETA ─► push / SMS to resident and driver
+Operator: Leave depot (whole trip) ─► phone shares GPS every 15 s ─► On the way
+   ─► Confirm litres + GPS geofence check + optional photo (proof of delivery)
+Resident: "I received it" / "Something's wrong" ─► disputes flagged to admins
 Resident/Admin maps poll every 20 s: tanker position, remaining km, ETA
+Admin: shortage heatmap (7 / 30 / 90 / 365 days) with hotspot list
 Audit trail (linked list) · history search (AVL BST) · CSV report
 ```
 

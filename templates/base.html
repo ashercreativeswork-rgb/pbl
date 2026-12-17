@@ -7,6 +7,7 @@
   <meta name="description" content="Request an emergency water tanker in Mangaluru and follow it live on the map.">
   <meta name="theme-color" content="#0b2538">
   <link rel="icon" href="{{ url_for('static', filename='img/icon.svg') }}" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/icon-192.png') }}">
   <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
   <link rel="preload" href="{{ url_for('static', filename='fonts/atkinson-next-var.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
@@ -29,6 +30,13 @@
       {% block nav %}
       <a href="{{ url_for('auth.login') }}">Sign in</a>
       {% endblock %}
+      {% if g.user %}
+      <button type="button" id="push-btn" class="btn btn-ghost btn-sm hidden" aria-pressed="false"
+              title="Get a notification on this device when your water or job changes">
+        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.6L4.4 15.8A1 1 0 0 0 5.3 17h13.4a1 1 0 0 0 .9-1.2L18 12.6V9a6 6 0 0 0-6-6Zm-2.5 15.5a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <span class="push-label">Turn on alerts</span>
+      </button>
+      {% endif %}
     </nav>
   </header>
 
@@ -55,6 +63,7 @@
   <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
   <script src="{{ url_for('static', filename='js/maps.js') }}"></script>
+  {% if g.user %}<script src="{{ url_for('static', filename='js/push.js') }}" defer></script>{% endif %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

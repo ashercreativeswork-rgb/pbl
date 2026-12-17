@@ -17,6 +17,7 @@ from app.auth import login_required, role_required
 from app.core.rate_limit import rate_limit
 from app.db import parse_ts, utc_now
 from app.services import geocoding
+from app.routes_proof import proof_summary
 from app.services.routing import haversine_km, route as road_route
 
 maps_bp = Blueprint("maps", __name__)
@@ -172,7 +173,8 @@ def tracking(req_id):
     rows = db.execute(
         "SELECT d.*, t.reg_no AS tanker_reg, t.driver_name, t.current_lat, t.current_lng, "
         "t.location_updated_at FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
-        "WHERE d.request_id = ? ORDER BY d.id", (req_id,)).fetchall()
+        "WHERE d.request_id = ? AND d.status != 'cancelled' ORDER BY d.id",
+        (req_id,)).fetchall()
     out = []
     for d in rows:
         live = None
@@ -185,15 +187,24 @@ def tracking(req_id):
                         "updated_at": d["location_updated_at"]}
         progress = _progress({**dict(d), "dest_lat": dest[0], "dest_lng": dest[1]},
                              (live["lat"], live["lng"]) if live else None)
+        stops_before = 0
+        if d["trip_id"] is not None and d["stop_seq"]:
+            stops_before = db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE trip_id = ? AND stop_seq < ? "
+                "AND status IN ('prioritized', 'dispatched', 'en_route')",
+                (d["trip_id"], d["stop_seq"])).fetchone()[0]
         out.append({
             "id": d["id"], "status": d["status"], "tanker_reg": d["tanker_reg"],
+            "stops_before": stops_before,
             "driver_name": d["driver_name"], "allocated_volume_l": d["allocated_volume_l"],
             "route_geometry": json.loads(d["route_geometry"]) if d["route_geometry"] else None,
             "route_distance_km": d["route_distance_km"],
             "route_duration_min": d["route_duration_min"],
             "route_provider": d["route_provider"],
             "tanker_position": live, **progress,
-            "dispatched_at": d["dispatched_at"], "delivered_at": d["delivered_at"]})
+            "dispatched_at": d["dispatched_at"], "delivered_at": d["delivered_at"],
+            "actual_volume_l": d["actual_volume_l"], "confirmed_by": d["confirmed_by"],
+            "proof": proof_summary(db, d["id"]) if d["status"] == "fulfilled" else None})
     return jsonify({"request_id": req_id, "status": req["status"],
                     "destination": {"lat": dest[0], "lng": dest[1],
                                     "address": req["address"], "locality": req["locality"]},
