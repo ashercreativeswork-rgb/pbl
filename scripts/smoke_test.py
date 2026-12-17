@@ -41,8 +41,9 @@ def check_ors():
     if not key:
         return report("OpenRouteService routing", "SKIP", "ORS_API_KEY not set")
     profile = os.environ.get("ORS_PROFILE", "driving-hgv")
+    base = os.environ.get("ORS_BASE_URL", "https://api.heigit.org").rstrip("/")
     r = requests.post(
-        f"https://api.openrouteservice.org/v2/directions/{profile}/geojson",
+        f"{base}/openrouteservice/v2/directions/{profile}/geojson",
         json={"coordinates": [[A[1], A[0]], [B[1], B[0]]], "units": "km"},
         headers={"Authorization": key}, timeout=TIMEOUT)
     if r.status_code != 200:
@@ -51,7 +52,7 @@ def check_ors():
     n = len(r.json()["features"][0]["geometry"]["coordinates"])
     report("OpenRouteService routing", "PASS",
            f"{profile}: {s['distance']:.2f} km, {s['duration']/60:.1f} min, {n} points")
-    r = requests.get("https://api.openrouteservice.org/geocode/search",
+    r = requests.get(f"{base}/pelias/v1/search",
                      params={"api_key": key, "text": "Kadri Park Mangaluru", "size": 1,
                              "boundary.country": "IN"}, timeout=TIMEOUT)
     if r.status_code == 200 and r.json().get("features"):

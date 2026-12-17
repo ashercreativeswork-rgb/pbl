@@ -37,7 +37,7 @@ def search(query: str, near: tuple[float, float] | None = None, limit: int = 5) 
     if cfg.get("ORS_API_KEY"):
         try:
             resp = requests.get(
-                "https://api.openrouteservice.org/geocode/search",
+                f"{cfg.get('ORS_BASE_URL', 'https://api.heigit.org').rstrip('/')}/pelias/v1/search",
                 params={"api_key": cfg["ORS_API_KEY"], "text": query,
                         "size": limit, "boundary.country": "IN",
                         "focus.point.lat": near[0], "focus.point.lon": near[1]},
@@ -76,7 +76,7 @@ def reverse(lat: float, lng: float) -> str | None:
     if cfg.get("ORS_API_KEY"):
         try:
             resp = requests.get(
-                "https://api.openrouteservice.org/geocode/reverse",
+                f"{cfg.get('ORS_BASE_URL', 'https://api.heigit.org').rstrip('/')}/pelias/v1/reverse",
                 params={"api_key": cfg["ORS_API_KEY"], "point.lat": lat,
                         "point.lon": lng, "size": 1}, timeout=timeout)
             if resp.status_code == 200:

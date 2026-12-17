@@ -54,7 +54,8 @@ def test_ors_route_used_when_key_set(monkeypatch):
     _login(c, "admin-demo")
     alloc = c.post("/api/admin/allocate", json={"mode": "auto"}).get_json()["allocations"]
     ours = next(a for a in alloc if a["request_id"] == req["id"])
-    assert "driving-hgv" in calls["url"] and calls["auth"] == "test-key"
+    assert calls["url"] == "https://api.heigit.org/openrouteservice/v2/directions/driving-hgv/geojson"
+    assert calls["auth"] == "test-key"
     # ORS expects [lng, lat]; we convert back to [lat, lng] for Leaflet
     assert calls["body"]["coordinates"][1] == [74.830, 12.883]
     assert ours["route_distance_km"] == 2.9 and ours["route_duration_min"] == 9.0

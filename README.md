@@ -28,7 +28,7 @@ follow the tanker live on a map.
    | `SECRET_KEY` | **Yes** | 48+ random chars: `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
    | `DATABASE_URL` | **Yes** | Set by the Neon integration (or paste any Postgres URL) |
    | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | **Yes** (first deploy) | Your admin login, created on first start |
-   | `ORS_API_KEY` | Strongly recommended | Truck routing, ETA, address search. Free: [openrouteservice.org/dev](https://openrouteservice.org/dev/#/signup) |
+   | `ORS_API_KEY` | Strongly recommended | Truck routing, ETA, address search. Free: [account.heigit.org](https://account.heigit.org) |
    | `CONTACT_EMAIL` | Recommended | Your email, required by OpenStreetMap's Nominatim usage policy |
    | `DEPOT_LAT` / `DEPOT_LNG` / `DEPOT_NAME` | Recommended | Where your tankers are based |
    | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | Optional | SMS alerts to residents |

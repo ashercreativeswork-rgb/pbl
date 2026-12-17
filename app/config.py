@@ -70,6 +70,9 @@ def load(app) -> None:
         # ---- Maps & routing -------------------------------------------------
         ORS_API_KEY=os.environ.get("ORS_API_KEY", ""),
         ORS_PROFILE=os.environ.get("ORS_PROFILE", "driving-hgv"),
+        # HeiGIT moved openrouteservice from api.openrouteservice.org (removed
+        # 2026-11-24) to api.heigit.org; same key works there.
+        ORS_BASE_URL=os.environ.get("ORS_BASE_URL", "https://api.heigit.org"),
         OSRM_URL=os.environ.get("OSRM_URL", "https://router.project-osrm.org"),
         USE_PUBLIC_OSRM=_bool("USE_PUBLIC_OSRM", True),
         NOMINATIM_URL=os.environ.get("NOMINATIM_URL",

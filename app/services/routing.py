@@ -51,8 +51,9 @@ def _ors(start, end) -> dict | None:
     if not key:
         return None
     profile = _cfg("ORS_PROFILE", "driving-hgv")
+    base = (_cfg("ORS_BASE_URL") or "https://api.heigit.org").rstrip("/")
     resp = requests.post(
-        f"https://api.openrouteservice.org/v2/directions/{profile}/geojson",
+        f"{base}/openrouteservice/v2/directions/{profile}/geojson",
         json={"coordinates": [[start[1], start[0]], [end[1], end[0]]],
               "units": "km"},
         headers={"Authorization": key,
