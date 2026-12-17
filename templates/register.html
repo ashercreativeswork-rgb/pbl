@@ -39,6 +39,12 @@
         </select>
         <div class="field-error" id="err-locality"></div>
       </div>
+      <div class="field">
+        <label for="phone">Mobile number <span class="muted">(optional, for SMS updates)</span></label>
+        <input class="input" type="tel" id="phone" name="phone" inputmode="tel"
+               autocomplete="tel" placeholder="e.g. 98450 12345">
+        <div class="field-error" id="err-phone"></div>
+      </div>
 
       <input type="hidden" name="role" value="resident">
       <div class="alert alert-info small">
@@ -60,7 +66,7 @@
 <script>
 (function () {
   var form = document.getElementById("register-form");
-  var FIELDS = ["full_name", "username", "password", "locality", "form"];
+  var FIELDS = ["full_name", "username", "password", "locality", "phone", "form"];
 
   function showError(field, msg) {
     var el = document.getElementById("err-" + field);
@@ -82,6 +88,7 @@
       username: form.elements.username.value.trim(),
       password: form.elements.password.value,
       locality: form.elements.locality.value,
+      phone: form.elements.phone.value.trim(),
       role: form.elements.role.value
     };
 

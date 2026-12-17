@@ -16,7 +16,8 @@ Pure Python — no Flask, no SQLite imports.
 from __future__ import annotations
 
 
-def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
+def allocate(requests: list[dict], tankers: list[dict],
+             distance_fn=None) -> list[dict]:
     """Greedy-match ranked requests against available tankers.
 
     Steps:
@@ -29,6 +30,9 @@ def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
            used at most once per call.
         4. Record partial fulfilment explicitly whenever
            ``allocated_l < planned_l``.
+
+    ``distance_fn(request, tanker) -> km`` (optional) breaks ties between
+    tankers of the same capacity: the nearer one is sent.
 
     Returns a list of allocation dicts (request order preserved):
         {
@@ -72,6 +76,14 @@ def allocate(requests: list[dict], tankers: list[dict]) -> list[dict]:
             if int(available_tankers[i]["capacity_l"]) >= remaining_demand:
                 chosen_idx = i
                 break
+        if distance_fn is not None:
+            # Among tankers with the chosen capacity, prefer the nearest.
+            cap = int(available_tankers[chosen_idx]["capacity_l"])
+            same = [i for i, t in enumerate(available_tankers)
+                    if int(t["capacity_l"]) == cap]
+            if len(same) > 1:
+                chosen_idx = min(same, key=lambda i: distance_fn(
+                    req, available_tankers[i]))
         tanker = available_tankers.pop(chosen_idx)  # each tanker used once
 
         capacity_l = int(tanker["capacity_l"])

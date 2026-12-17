@@ -1,14 +1,21 @@
-"""Idempotent seed data — Mayank (W1).
+"""Idempotent seed data.
 
-Called from create_app() on every startup after init_db(); every insert
-checks for existing rows first, so restarting never duplicates data:
+Runs once per server instance (see app.ensure_initialised). Every insert
+checks for existing rows first, so it never duplicates data.
 
-  - 10 Mangaluru localities (ward, population, baseline severity)
-  - 3 tankers: 3,000 / 6,000 / 10,000 L
-  - 25-node / 40-edge road graph as ROAD_GRAPH (weights = road km)
+Always:
+  - 10 Mangaluru localities with ward, population, baseline severity and
+    map coordinates (approximate centres; admins can move them on the map)
+  - the first admin account from ADMIN_USERNAME / ADMIN_PASSWORD, if set
+Only when SEED_DEMO_DATA is on (default: on locally, off in production):
+  - 3 tankers: 3,000 / 6,000 / 10,000 L, based at the depot
   - demo accounts, password demo1234:
       resident-demo (Kadri), operator-demo, admin-demo
+
+ROAD_GRAPH (25 nodes / 40 edges) is the classroom Dijkstra example used
+on the Algorithms page and in tests.
 """
+import logging
 from werkzeug.security import generate_password_hash
 
 # (name, ward, population served, baseline severity 0-10)
@@ -24,6 +31,21 @@ LOCALITIES = [
     ("Urwa", "Ward 9", 9_100, 5.0),
     ("Boloor", "Ward 10", 8_400, 5.5),
 ]
+
+# Approximate locality centres (lat, lng). Used to place requests that
+# have no exact pin and to centre maps. Admins can correct them on the map.
+LOCALITY_COORDS = {
+    "Kadri": (12.8862, 74.8563),
+    "Pandeshwar": (12.8590, 74.8400),
+    "Bejai": (12.8876, 74.8438),
+    "Bendur": (12.8713, 74.8556),
+    "Mangaladevi": (12.8530, 74.8470),
+    "Falnir": (12.8653, 74.8448),
+    "Hampankatta": (12.8697, 74.8429),
+    "Kodialgud": (12.8800, 74.8475),
+    "Urwa": (12.8925, 74.8315),
+    "Boloor": (12.8830, 74.8300),
+}
 
 # (reg_no, capacity_l, driver_name, base_node)
 TANKERS = [
@@ -127,52 +149,90 @@ def build_road_graph():
     return _ROAD_GRAPH_SINGLETON
 
 
-def seed_db(conn) -> dict:
+log = logging.getLogger(__name__)
+
+
+def seed_db(conn, config=None) -> dict:
     """Insert any missing seed rows. Idempotent — safe every boot.
 
-    `conn` is the app's sqlite3 connection (row_factory=Row). Returns
-    counts of rows actually inserted: {"localities", "tankers", "users"}.
+    `conn` is an app.db.Database. `config` is app.config (or a dict);
+    without it, demo data is seeded (tests and scripts).
     """
+    config = config or {}
+    demo = bool(config.get("SEED_DEMO_DATA", True))
+    depot = (config.get("DEPOT_LAT", 12.8700), config.get("DEPOT_LNG", 74.8430))
     counts = {"localities": 0, "tankers": 0, "users": 0}
 
     for name, ward, population, severity in LOCALITIES:
+        lat, lng = LOCALITY_COORDS.get(name, (None, None))
         cur = conn.execute(
-            "INSERT OR IGNORE INTO localities (name, ward, population, severity) "
-            "VALUES (?, ?, ?, ?)",
-            (name, ward, population, severity),
+            "INSERT INTO localities (name, ward, population, severity, lat, lng) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING",
+            (name, ward, population, severity, lat, lng),
         )
-        counts["localities"] += cur.rowcount
-
-    for reg_no, capacity_l, driver_name, base_node in TANKERS:
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO tankers (reg_no, capacity_l, driver_name, base_node) "
-            "VALUES (?, ?, ?, ?)",
-            (reg_no, capacity_l, driver_name, base_node),
-        )
-        counts["tankers"] += cur.rowcount
-
-    # Demo accounts share one password — hash it once, only if needed.
-    pwd_hash = None
-    for username, full_name, role, locality_name in DEMO_USERS:
-        if conn.execute("SELECT 1 FROM users WHERE username = ?",
-                        (username,)).fetchone():
-            continue
-        if pwd_hash is None:
-            # pbkdf2:sha256 matches the "werkzeug pbkdf2 hash" note in
-            # schema.sql (Werkzeug 3 would otherwise default to scrypt).
-            pwd_hash = generate_password_hash(DEMO_PASSWORD,
-                                              method="pbkdf2:sha256")
-        locality_id = None
-        if locality_name:
-            row = conn.execute("SELECT id FROM localities WHERE name = ?",
-                               (locality_name,)).fetchone()
-            locality_id = row["id"] if row else None
+        counts["localities"] += max(cur.rowcount, 0)
+        # Databases created before maps existed: fill missing coordinates.
         conn.execute(
-            "INSERT INTO users (username, password_hash, role, full_name, locality_id) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (username, pwd_hash, role, full_name, locality_id),
-        )
-        counts["users"] += 1
+            "UPDATE localities SET lat = ?, lng = ? WHERE name = ? AND lat IS NULL",
+            (lat, lng, name))
+
+    pwd_hash = None
+
+    def _hash(password):
+        return generate_password_hash(password, method="pbkdf2:sha256")
+
+    # First admin from environment (production bootstrap).
+    admin_user = (config.get("ADMIN_USERNAME") or "").strip().lower()
+    admin_pass = config.get("ADMIN_PASSWORD") or ""
+    if admin_user and admin_pass:
+        if not conn.execute("SELECT 1 FROM users WHERE username = ?",
+                            (admin_user,)).fetchone():
+            conn.execute(
+                "INSERT INTO users (username, password_hash, role, full_name) "
+                "VALUES (?, ?, 'admin', ?)",
+                (admin_user, _hash(admin_pass), "Administrator"))
+            counts["users"] += 1
+
+    if demo:
+        for reg_no, capacity_l, driver_name, base_node in TANKERS:
+            cur = conn.execute(
+                "INSERT INTO tankers (reg_no, capacity_l, driver_name, base_node, "
+                "base_lat, base_lng) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (reg_no) DO NOTHING",
+                (reg_no, capacity_l, driver_name, base_node, depot[0], depot[1]),
+            )
+            counts["tankers"] += max(cur.rowcount, 0)
+
+        for username, full_name, role, locality_name in DEMO_USERS:
+            if conn.execute("SELECT 1 FROM users WHERE username = ?",
+                            (username,)).fetchone():
+                continue
+            if pwd_hash is None:
+                pwd_hash = _hash(DEMO_PASSWORD)
+            locality_id = None
+            if locality_name:
+                row = conn.execute("SELECT id FROM localities WHERE name = ?",
+                                   (locality_name,)).fetchone()
+                locality_id = row["id"] if row else None
+            conn.execute(
+                "INSERT INTO users (username, password_hash, role, full_name, locality_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (username, pwd_hash, role, full_name, locality_id),
+            )
+            counts["users"] += 1
+        # Demo operator drives the demo tankers.
+        op = conn.execute("SELECT id FROM users WHERE username = 'operator-demo'").fetchone()
+        if op:
+            conn.execute("UPDATE tankers SET operator_id = ? WHERE operator_id IS NULL "
+                         "AND reg_no LIKE 'KA-19-A-300%'", (op["id"],))
+
+    # Any tanker without a base location starts at the depot.
+    conn.execute("UPDATE tankers SET base_lat = ?, base_lng = ? WHERE base_lat IS NULL",
+                 depot)
+
+    if not conn.execute("SELECT 1 FROM users WHERE role = 'admin'").fetchone():
+        log.warning("No admin account exists. Set ADMIN_USERNAME and "
+                    "ADMIN_PASSWORD environment variables and restart.")
 
     conn.commit()
     return counts

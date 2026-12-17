@@ -16,8 +16,7 @@
 <div class="page">
   <h1 class="page-title">Municipal admin dashboard</h1>
   <p class="page-subtitle">
-    Ranking · allocation · fleet · delivery monitoring —
-    <strong>simulated</strong> Mangaluru data, not live municipal records.
+    Ranking · allocation · fleet · live delivery tracking
   </p>
 
   <!-- Page-level alerts (allocation results, API errors) -->
@@ -75,6 +74,31 @@
     </div>
   </div>
 
+  <!-- ===== Live map ===== -->
+  <div class="card mb-4" id="card-map">
+    <div class="card-title">
+      Live map
+      <span class="badge badge-blue">auto-refresh 20 s</span>
+    </div>
+    <div class="map-toolbar">
+      <label for="move-target" class="small">Correct a location:</label>
+      <select class="input" id="move-target" style="max-width:280px">
+        <option value="">— pick a locality or tanker base —</option>
+      </select>
+      <span class="small muted" id="move-hint"></span>
+    </div>
+    <div id="admin-map" class="map map-tall" role="application" aria-label="Live operations map"></div>
+    <div class="map-legend">
+      <span><i style="background:#b71c1c"></i>Priority ≥ 15</span>
+      <span><i style="background:#e65100"></i>10–15</span>
+      <span><i style="background:#f9a825"></i>6–10</span>
+      <span><i style="background:#2e7d32"></i>&lt; 6</span>
+      <span><i style="background:#00897b"></i>Tanker (live GPS)</span>
+      <span><i style="background:#1565c0"></i>Tanker (base) / route</span>
+      <span><i style="background:#ffc529"></i>Depot</span>
+    </div>
+  </div>
+
   <div class="grid grid-2 mb-4">
     <!-- ===== FIFO intake queue ===== -->
     <div class="card" id="card-queue">
@@ -100,7 +124,38 @@
     <div class="card" id="card-fleet">
       <div class="card-title">
         Fleet
-        <span class="badge badge-green">3 tankers</span>
+        <span class="badge badge-green" id="fleet-count">tankers</span>
+        <button class="btn btn-secondary btn-sm" id="btn-add-tanker" type="button"
+                style="margin-left:auto">+ Add tanker</button>
+      </div>
+      <div class="card hidden" id="card-add-tanker" style="margin-bottom:var(--space-3);box-shadow:none;">
+        <div class="grid grid-2" style="gap:var(--space-3)">
+          <div class="field mb-0">
+            <label for="tanker-reg">Registration no.</label>
+            <input class="input" id="tanker-reg" placeholder="KA-19-AB-1234" maxlength="20">
+            <div class="field-error" id="tanker-reg-error"></div>
+          </div>
+          <div class="field mb-0">
+            <label for="tanker-capacity">Capacity (L)</label>
+            <input class="input" id="tanker-capacity" type="number" min="100" max="50000" step="100" placeholder="6000">
+            <div class="field-error" id="tanker-capacity-error"></div>
+          </div>
+          <div class="field mb-0">
+            <label for="tanker-driver">Driver name (optional)</label>
+            <input class="input" id="tanker-driver" maxlength="80">
+          </div>
+          <div class="field mb-0">
+            <label for="tanker-operator">Operator account (optional)</label>
+            <select class="input" id="tanker-operator"><option value="">— none —</option></select>
+          </div>
+        </div>
+        <input type="hidden" id="tanker-base" value="depot">
+        <p class="small muted">The tanker starts at the depot; move its base on the live map if needed.</p>
+        <div class="field-error" id="tanker-save-error"></div>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" id="btn-save-tanker" type="button">Save tanker</button>
+          <button class="btn btn-ghost btn-sm" id="btn-cancel-tanker" type="button">Cancel</button>
+        </div>
       </div>
       <div id="fleet-alert" class="hidden" role="alert"></div>
       <div class="state" id="fleet-state">
@@ -110,7 +165,7 @@
       <div class="table-wrap hidden" id="fleet-table">
         <table class="data">
           <thead>
-            <tr><th>Tanker</th><th>Capacity</th><th>Driver</th><th>Status</th></tr>
+            <tr><th>Tanker</th><th>Capacity</th><th>Operator</th><th>Status</th></tr>
           </thead>
           <tbody id="fleet-body"></tbody>
         </table>
@@ -122,15 +177,15 @@
   <div class="card mb-4" id="card-allocate">
     <div class="card-title">
       Allocate tankers
-      <span class="badge badge-blue">greedy · Dijkstra route</span>
+      <span class="badge badge-blue">best-fit · road routing</span>
     </div>
     <div class="grid grid-2">
       <!-- Auto -->
       <div>
         <p class="muted mb-3">
-          Auto: greedy first-fit decreasing over the ranked board —
-          largest available tanker to the most urgent request. Partial
-          fulfilment is recorded explicitly (covered vs pending litres).
+          Auto: walks the ranked board, giving each request the smallest
+          available tanker that covers it (nearest one on ties) and computing
+          the truck route. Partial fulfilment is recorded explicitly.
         </p>
         <button class="btn btn-primary" id="btn-auto" type="button">
           Auto-allocate now
@@ -181,6 +236,29 @@
           </tr>
         </thead>
         <tbody id="deliveries-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== Operators ===== -->
+  <div class="card mb-4" id="card-operators">
+    <div class="card-title">
+      Tanker operators
+      <span class="badge badge-blue">driver accounts</span>
+    </div>
+    <div id="ops-alert" class="hidden" role="alert"></div>
+    <form class="row mb-3" id="op-form" autocomplete="off">
+      <input class="input" id="op-full_name" placeholder="Full name" required style="max-width:180px">
+      <input class="input" id="op-username" placeholder="Username" required style="max-width:150px">
+      <input class="input" id="op-password" type="password" placeholder="Password (8+)" required style="max-width:150px" autocomplete="new-password">
+      <input class="input" id="op-phone" placeholder="Mobile (optional)" style="max-width:150px">
+      <button class="btn btn-primary btn-sm" type="submit">Add operator</button>
+    </form>
+    <div class="state" id="ops-state"><div class="spinner"></div><div class="state-title">Loading operators…</div></div>
+    <div class="table-wrap hidden" id="ops-table">
+      <table class="data">
+        <thead><tr><th>Name</th><th>Username</th><th>Mobile</th><th>Status</th><th></th></tr></thead>
+        <tbody id="ops-body"></tbody>
       </table>
     </div>
   </div>

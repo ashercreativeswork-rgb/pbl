@@ -59,9 +59,14 @@ def test_allocation_stores_dijkstra_route():
     c.post("/login", data={"username": "admin-demo", "password": "demo1234"})
     allocs = c.post("/api/admin/allocate", json={"mode": "auto"}).get_json()["allocations"]
     ours = next(a for a in allocs if a["request_id"] == rid)
-    assert ours["route_path"].startswith("depot,") and ours["route_path"].endswith(",boloor")
-    assert ours["route_distance_km"] == 7.5
+    # No routing service in tests -> labelled estimate from real coordinates.
+    assert ours["route_provider"].startswith("estimate")
+    assert 0.5 < ours["route_distance_km"] < 5        # depot -> Boloor, Mangaluru
+    assert ours["route_duration_min"] > 0
     assert ours["delivery_id"]
+    d = next(x for x in c.get("/api/admin/deliveries").get_json()["deliveries"]
+             if x["id"] == ours["delivery_id"])
+    assert len(d["route_geometry"]) >= 2 and d["dest_lat"] is not None
 
 
 def test_wait_time_ages_priority():

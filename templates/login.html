@@ -5,14 +5,16 @@
 <div class="page" style="max-width: 440px;">
   <div class="card">
     <h1 class="page-title">Sign in</h1>
-    <p class="muted mb-4">Smart Emergency Water Distribution &amp; Shortage Management</p>
+    <p class="muted mb-4">Emergency water distribution for Mangaluru</p>
 
+    {% if config.SEED_DEMO_DATA %}
     <div class="alert alert-info">
       <strong>Demo accounts</strong> — password <span class="mono">demo1234</span>:
       <div class="mono small mt-0 mb-0">
         resident-demo · operator-demo · admin-demo
       </div>
     </div>
+    {% endif %}
 
     {# Server-rendered inline errors (HTML form POST); JS clears/sets them too #}
     <form method="post" action="{{ url_for('auth.login') }}" novalidate>
@@ -20,7 +22,7 @@
         <label for="username">Username</label>
         <input class="input{% if field == 'username' %} invalid{% endif %}" type="text"
                id="username" name="username" value="{{ request.form.get('username', '') }}"
-               placeholder="e.g. resident-demo" autocomplete="username" required>
+               placeholder="Your username" autocomplete="username" required>
         <div class="field-error" id="err-username">{% if field == 'username' %}{{ error }}{% endif %}</div>
       </div>
       <div class="field">

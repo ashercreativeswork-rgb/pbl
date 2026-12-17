@@ -11,15 +11,18 @@ so every route below declares its full path.
 """
 import csv
 import io
+import json
 from datetime import datetime
 from functools import wraps
 
-from flask import Blueprint, Response, jsonify, render_template, request
+from flask import Blueprint, Response, current_app, jsonify, render_template, request
+from werkzeug.security import generate_password_hash
 
 from app import get_db
-from app.core.dsa import (WAITING_STATUSES, get_delivery_log,
-                          get_history_bst, get_request_store, log_event,
-                          refresh_priorities, sync_request)
+from app.core.dsa import (WAITING_STATUSES, audit_count, get_delivery_log,
+                          get_request_store, refresh_priorities, sync_request)
+from app.services import notify
+from app.services.routing import haversine_km, route as road_route
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -126,18 +129,33 @@ def _request_dict(row):
         "priority_score": row["priority_score"],
         "status": row["status"],
         "created_at": row["created_at"],
+        "lat": row["lat"],
+        "lng": row["lng"],
+        "address": row["address"],
     }
 
 
 def _tanker_dict(row):
-    """sqlite3.Row -> API.md fleet object."""
+    """DB row -> API.md fleet object (+ locations and operator)."""
+    keys = row.keys()
     return {
         "id": row["id"],
         "reg_no": row["reg_no"],
         "capacity_l": row["capacity_l"],
         "status": row["status"],
         "driver_name": row["driver_name"],
+        "operator_id": row["operator_id"],
+        "operator_name": row["operator_name"] if "operator_name" in keys else None,
+        "base_lat": row["base_lat"],
+        "base_lng": row["base_lng"],
+        "current_lat": row["current_lat"],
+        "current_lng": row["current_lng"],
+        "location_updated_at": row["location_updated_at"],
     }
+
+
+_TANKER_SQL = ("SELECT t.*, u.full_name AS operator_name FROM tankers t "
+               "LEFT JOIN users u ON u.id = t.operator_id")
 
 
 def _delivery_dict(row):
@@ -160,6 +178,12 @@ def _delivery_dict(row):
         "dispatched_at": row["dispatched_at"],
         "en_route_at": row["en_route_at"],
         "delivered_at": row["delivered_at"],
+        "route_duration_min": row["route_duration_min"],
+        "route_provider": row["route_provider"],
+        "route_geometry": json.loads(row["route_geometry"]) if row["route_geometry"] else None,
+        "locality": row["locality"],
+        "dest_lat": row["dest_lat"],
+        "dest_lng": row["dest_lng"],
     }
 
 
@@ -176,7 +200,7 @@ def _ranked_requests(statuses=None):
            "JOIN localities l ON l.id = r.locality_id")
     params = []
     if statuses:
-        sql += " WHERE r.status IN (%s)" % ",".join("?" * len(statuses))
+        sql += " WHERE r.status IN (" + ",".join("?" * len(statuses)) + ")"
         params.extend(statuses)
     sql += " ORDER BY r.id"
     reqs = [_request_dict(r) for r in db.execute(sql, params).fetchall()]
@@ -226,8 +250,12 @@ def _intake_queue():
 def _fetch_deliveries(status=None):
     """Deliveries newest-first, joined with tanker reg/capacity."""
     db = get_db()
-    sql = ("SELECT d.*, t.reg_no AS tanker_reg, t.capacity_l "
-           "FROM deliveries d JOIN tankers t ON t.id = d.tanker_id")
+    sql = ("SELECT d.*, t.reg_no AS tanker_reg, t.capacity_l, "
+           "l.name AS locality, COALESCE(r.lat, l.lat) AS dest_lat, "
+           "COALESCE(r.lng, l.lng) AS dest_lng "
+           "FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
+           "JOIN requests r ON r.id = d.request_id "
+           "JOIN localities l ON l.id = r.locality_id")
     params = []
     if status:
         sql += " WHERE d.status = ?"
@@ -294,9 +322,9 @@ def api_audit():
         limit = max(1, min(int(request.args.get("limit", 50)), 500))
     except ValueError:
         return _err("limit must be an integer", "limit")
-    log = get_delivery_log()
-    events = log.to_list()[-limit:][::-1]
-    return jsonify({"events": events, "total": log.size()})
+    log = get_delivery_log(limit)          # linked list, oldest -> newest
+    events = log.to_list()[::-1]          # newest first for the UI
+    return jsonify({"events": events, "total": audit_count()})
 
 
 @admin_bp.route("/api/admin/queue")
@@ -313,30 +341,63 @@ def api_queue():
 def api_fleet():
     """Tanker registry (API.md §Admin)."""
     rows = get_db().execute(
-        "SELECT * FROM tankers ORDER BY capacity_l DESC").fetchall()
+        _TANKER_SQL + " ORDER BY t.capacity_l DESC, t.id").fetchall()
     return jsonify({"tankers": [_tanker_dict(r) for r in rows]})
+
+
+def _coord(data, lat_key, lng_key):
+    """Validate an optional (lat, lng) pair -> (lat, lng) | (None, None) | error str."""
+    lat, lng = data.get(lat_key), data.get(lng_key)
+    if lat in (None, "") and lng in (None, ""):
+        return None, None, None
+    try:
+        lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError):
+        return None, None, f"{lat_key}/{lng_key} must be numbers"
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return None, None, f"{lat_key}/{lng_key} out of range"
+    return lat, lng, None
+
+
+def _valid_operator(db, operator_id):
+    if operator_id in (None, ""):
+        return True
+    return db.execute("SELECT 1 FROM users WHERE id = ? AND role = 'operator'",
+                      (operator_id,)).fetchone() is not None
 
 
 @admin_bp.route("/api/admin/fleet/<int:tanker_id>", methods=["PATCH"])
 @login_required
 @role_required("admin")
 def api_fleet_update(tanker_id):
-    """Set tanker status: available | assigned | maintenance."""
+    """Update a tanker: status, driver_name, operator_id, base_lat/base_lng."""
     data = request.get_json(silent=True) or {}
-    status = data.get("status")
-    if status not in ("available", "assigned", "maintenance"):
-        return _err("status must be available, assigned or maintenance",
-                    "status")
     db = get_db()
-    row = db.execute("SELECT id FROM tankers WHERE id = ?",
-                     (tanker_id,)).fetchone()
-    if row is None:
+    if db.execute("SELECT id FROM tankers WHERE id = ?", (tanker_id,)).fetchone() is None:
         return _err("tanker not found", code=404)
-    db.execute("UPDATE tankers SET status = ? WHERE id = ?",
-               (status, tanker_id))
+    sets, params = [], []
+    if "status" in data:
+        if data["status"] not in ("available", "assigned", "maintenance"):
+            return _err("status must be available, assigned or maintenance", "status")
+        sets.append("status = ?"); params.append(data["status"])
+    if "driver_name" in data:
+        sets.append("driver_name = ?")
+        params.append((str(data["driver_name"] or "").strip() or None))
+    if "operator_id" in data:
+        if not _valid_operator(db, data["operator_id"]):
+            return _err("operator_id must be an operator account", "operator_id")
+        sets.append("operator_id = ?"); params.append(data["operator_id"] or None)
+    if "base_lat" in data or "base_lng" in data:
+        lat, lng, error = _coord(data, "base_lat", "base_lng")
+        if error:
+            return _err(error, "base_lat")
+        sets += ["base_lat = ?", "base_lng = ?"]; params += [lat, lng]
+    if not sets:
+        return _err("nothing to update", "status")
+    db.execute(f"UPDATE tankers SET {', '.join(sets)} WHERE id = ?",
+               (*params, tanker_id))
     db.commit()
-    tanker = db.execute("SELECT * FROM tankers WHERE id = ?",
-                        (tanker_id,)).fetchone()
+    tanker = db.execute(_TANKER_SQL + " WHERE t.id = ?", (tanker_id,)).fetchone()
     return jsonify({"tanker": _tanker_dict(tanker)})
 
 
@@ -350,22 +411,35 @@ def api_fleet_create():
     capacity_l = data.get("capacity_l")
     driver_name = (data.get("driver_name") or "").strip() or None
     base_node = (data.get("base_node") or "depot").strip()
+    operator_id = data.get("operator_id") or None
 
     if not reg_no:
         return _err("reg_no is required", "reg_no")
-    if not isinstance(capacity_l, int) or capacity_l <= 0:
-        return _err("capacity_l must be a positive integer", "capacity_l")
+    if isinstance(capacity_l, str) and capacity_l.strip().isdigit():
+        capacity_l = int(capacity_l)
+    if not isinstance(capacity_l, int) or isinstance(capacity_l, bool) \
+            or not 100 <= capacity_l <= 50000:
+        return _err("capacity_l must be a whole number of litres (100-50,000)", "capacity_l")
+    lat, lng, error = _coord(data, "base_lat", "base_lng")
+    if error:
+        return _err(error, "base_lat")
+    cfg = current_app.config
+    if lat is None:
+        lat, lng = cfg["DEPOT_LAT"], cfg["DEPOT_LNG"]
 
     db = get_db()
+    if not _valid_operator(db, operator_id):
+        return _err("operator_id must be an operator account", "operator_id")
     if db.execute("SELECT 1 FROM tankers WHERE reg_no = ?", (reg_no,)).fetchone():
         return _err("tanker with this reg_no already exists", "reg_no", 409)
 
-    cur = db.execute(
-        "INSERT INTO tankers (reg_no, capacity_l, driver_name, base_node) VALUES (?, ?, ?, ?)",
-        (reg_no, capacity_l, driver_name, base_node)
+    new_id = db.insert(
+        "INSERT INTO tankers (reg_no, capacity_l, driver_name, base_node, operator_id, "
+        "base_lat, base_lng) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (reg_no, capacity_l, driver_name, base_node, operator_id, lat, lng)
     )
     db.commit()
-    tanker = db.execute("SELECT * FROM tankers WHERE id = ?", (cur.lastrowid,)).fetchone()
+    tanker = db.execute(_TANKER_SQL + " WHERE t.id = ?", (new_id,)).fetchone()
     return jsonify({"tanker": _tanker_dict(tanker)}), 201
 
 
@@ -399,11 +473,11 @@ def _remaining_demand(db, request_id, required_l, status):
     return max(required_l - used, 0)
 
 
-def _greedy_match(reqs, tankers):
+def _greedy_match(reqs, tankers, distance_fn=None):
     """Run W2's allocate() per SIGNATURES §4 (TEMPORARY fallback below)."""
     try:
         from algorithms.allocation import allocate
-        return allocate(reqs, tankers)
+        return allocate(reqs, tankers, distance_fn)
     except NotImplementedError:  # pragma: no cover - pre-W2 scaffold
         return _fallback_greedy(reqs, tankers)
 
@@ -438,47 +512,37 @@ def _fallback_greedy(reqs, tankers):
     return out
 
 
-def _road_graph():
-    """Seeded 25-node / 40-edge graph (SIGNATURES §5).
+def _tanker_origin(tanker_row):
+    """Where the tanker starts: fresh GPS fix (< 30 min) else its base."""
+    from app.db import parse_ts, utc_now
 
-    The provider is confirmed via HANDOFF.md (W4 -> W1/W2); this probes
-    the two plausible homes of a builder. Returns None until one exists
-    so pre-integration runs store NULL routes instead of crashing.
-    """
-    import importlib
-
-    for module_name, attr in (("app.core.seed", "build_road_graph"),
-                              ("app.core.seed", "road_graph"),
-                              ("algorithms.road_graph", "seeded_graph")):
-        try:
-            builder = getattr(importlib.import_module(module_name), attr)
-            return builder()
-        except (ImportError, AttributeError):
-            continue
-    return None
+    if tanker_row["current_lat"] is not None and tanker_row["location_updated_at"]:
+        age = parse_ts(utc_now()) - parse_ts(tanker_row["location_updated_at"])
+        if age.total_seconds() < 1800:
+            return (tanker_row["current_lat"], tanker_row["current_lng"])
+    if tanker_row["base_lat"] is not None:
+        return (tanker_row["base_lat"], tanker_row["base_lng"])
+    cfg = current_app.config
+    return (cfg["DEPOT_LAT"], cfg["DEPOT_LNG"])
 
 
-def _route_for(tanker_row, locality_name):
-    """Dijkstra route depot -> locality (SIGNATURES §5), simulated data.
+def _request_point(req_row):
+    """Delivery point: the resident's pin, else the locality centre."""
+    if req_row["lat"] is not None and req_row["lng"] is not None:
+        return (req_row["lat"], req_row["lng"])
+    if req_row["loc_lat"] is not None:
+        return (req_row["loc_lat"], req_row["loc_lng"])
+    cfg = current_app.config
+    return (cfg["MAP_CENTER_LAT"], cfg["MAP_CENTER_LNG"])
 
-    Returns (route_path, route_km) or (None, None) when W2's Dijkstra or
-    the seeded graph is not available yet, or the node is unreachable.
-    Never presented as live GPS.
-    """
-    try:
-        from algorithms.road_graph import shortest_path
 
-        graph = _road_graph()
-        if graph is None:
-            return None, None
-        src = tanker_row["base_node"] or "depot"
-        dst = locality_name.strip().lower()
-        path, dist = shortest_path(graph, src, dst)
-        if not path or dist == float("inf"):
-            return None, None
-        return ",".join(str(n) for n in path), round(float(dist), 2)
-    except (ImportError, NotImplementedError):
-        return None, None
+def _route_for(tanker_row, req_row):
+    """Optimal road route tanker -> delivery point (app/services/routing.py)."""
+    return road_route(_tanker_origin(tanker_row), _request_point(req_row))
+
+
+_REQ_SQL = ("SELECT r.*, l.name AS locality, l.lat AS loc_lat, l.lng AS loc_lng "
+            "FROM requests r JOIN localities l ON l.id = r.locality_id")
 
 
 def _persist_allocations(matches):
@@ -499,23 +563,23 @@ def _persist_allocations(matches):
         pending = int(match.get("pending_l", planned - allocated))
         fulfilled = bool(match.get("fulfilled", allocated == planned))
 
-        req = db.execute(
-            "SELECT r.*, l.name AS locality FROM requests r "
-            "JOIN localities l ON l.id = r.locality_id WHERE r.id = ?",
-            (request_id,)).fetchone()
+        req = db.execute(_REQ_SQL + " WHERE r.id = ?", (request_id,)).fetchone()
         tanker = db.execute("SELECT * FROM tankers WHERE id = ?",
                             (tanker_id,)).fetchone()
         if req is None or tanker is None or allocated <= 0:
             continue                        # nothing to record
 
-        route_path, route_km = _route_for(tanker, req["locality"])
-        cur = db.execute(
-            "INSERT INTO deliveries (request_id, tanker_id, "
+        rt = _route_for(tanker, req)
+        route_km = rt["distance_km"]
+        route_path = f"{tanker['reg_no']} -> {req['locality']}"
+        delivery_id = db.insert(
+            "INSERT INTO deliveries (request_id, tanker_id, operator_id, "
             "planned_volume_l, allocated_volume_l, status, route_path, "
-            "route_distance_km) VALUES (?, ?, ?, ?, 'prioritized', ?, ?)",
-            (request_id, tanker_id, planned, allocated,
-             route_path, route_km))
-        delivery_id = cur.lastrowid
+            "route_distance_km, route_duration_min, route_geometry, route_provider) "
+            "VALUES (?, ?, ?, ?, ?, 'prioritized', ?, ?, ?, ?, ?)",
+            (request_id, tanker_id, tanker["operator_id"], planned, allocated,
+             route_path, route_km, rt["duration_min"],
+             json.dumps(rt["coords"]), rt["provider"]))
 
         db.execute("UPDATE tankers SET status = 'assigned' WHERE id = ?",
                    (tanker_id,))
@@ -527,14 +591,12 @@ def _persist_allocations(matches):
         detail = f"tanker {tanker['reg_no']}: {allocated}/{planned} L"
         if pending > 0:
             detail += f", {pending} L pending"
-        if route_path:
-            detail += f", route {route_path} ({route_km} km)"
-        cur = db.execute(
+        detail += (f", route {route_km} km / ~{rt['duration_min']:.0f} min "
+                   f"via {rt['provider']}")
+        db.execute(
             "INSERT INTO audit_log (request_id, delivery_id, event, detail)"
             " VALUES (?, ?, 'allocated', ?)",
             (request_id, delivery_id, detail))
-        log_event(dict(db.execute("SELECT * FROM audit_log WHERE id = ?",
-                                  (cur.lastrowid,)).fetchone()))
 
         results.append({
             "delivery_id": delivery_id,
@@ -547,12 +609,18 @@ def _persist_allocations(matches):
             "pending_l": pending,
             "route_path": route_path,
             "route_distance_km": route_km,
+            "route_duration_min": rt["duration_min"],
+            "route_provider": rt["provider"],
         })
         if pending > 0:
             partials.append({"request_id": request_id, "pending_l": pending})
     db.commit()
     for res in results:
         sync_request(db, res["request_id"])
+        notify.notify_request_owner(
+            db, res["request_id"],
+            f"tanker {res['tanker_reg']} assigned to request #{res['request_id']} "
+            f"({res['allocated_l']:,} L). We'll text you when it leaves.")
     return results, partials
 
 
@@ -568,11 +636,17 @@ def _auto_allocate():
             continue
         reqs.append({**req, "required_volume_l": remaining})
 
-    tankers = [_tanker_dict(r) for r in db.execute(
+    tanker_rows = db.execute(
         "SELECT * FROM tankers WHERE status = 'available' "
-        "ORDER BY capacity_l DESC").fetchall()]
+        "ORDER BY capacity_l DESC").fetchall()
+    tankers = [_tanker_dict(r) for r in tanker_rows]
+    origins = {r["id"]: _tanker_origin(r) for r in tanker_rows}
+    points = {r["id"]: _request_point(r) for r in db.execute(_REQ_SQL).fetchall()}
 
-    matches = _greedy_match(reqs, tankers) if reqs and tankers else []
+    def distance(req, tanker):
+        return haversine_km(origins[tanker["id"]], points[req["id"]])
+
+    matches = _greedy_match(reqs, tankers, distance) if reqs and tankers else []
     allocations, partials = _persist_allocations(matches)
     return jsonify({"allocations": allocations, "partial": partials})
 
@@ -675,10 +749,10 @@ def api_report():
            "LEFT JOIN tankers t ON t.id = d.tanker_id")
     where, params = [], []
     if from_date:
-        where.append("date(r.created_at) >= date(?)")
+        where.append("substr(r.created_at, 1, 10) >= ?")
         params.append(from_date)
     if to_date:
-        where.append("date(r.created_at) <= date(?)")
+        where.append("substr(r.created_at, 1, 10) <= ?")
         params.append(to_date)
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -706,3 +780,228 @@ def api_report():
         mimetype="text/csv",
         headers={"Content-Disposition":
                  'attachment; filename="aquapriority-report.csv"'})
+
+
+# ---------------------------------------------------------------------------
+# Operator accounts (admins create drivers; residents self-register)
+# ---------------------------------------------------------------------------
+def _operator_dict(row):
+    return {"id": row["id"], "username": row["username"],
+            "full_name": row["full_name"], "phone": row["phone"],
+            "active": bool(row["active"]), "created_at": row["created_at"]}
+
+
+@admin_bp.route("/api/admin/operators")
+@login_required
+@role_required("admin")
+def api_operators():
+    rows = get_db().execute(
+        "SELECT * FROM users WHERE role = 'operator' ORDER BY full_name").fetchall()
+    return jsonify({"operators": [_operator_dict(r) for r in rows]})
+
+
+@admin_bp.route("/api/admin/operators", methods=["POST"])
+@login_required
+@role_required("admin")
+def api_operator_create():
+    """Create a tanker operator: {username, password, full_name, phone?}."""
+    import re
+
+    from app.services.notify import normalise_phone
+
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username") or "").strip().lower()
+    password = str(data.get("password") or "")
+    full_name = str(data.get("full_name") or "").strip()
+    phone_raw = str(data.get("phone") or "").strip()
+    if not re.match(r"^[a-z0-9_-]{3,32}$", username):
+        return _err("username must be 3-32 characters: a-z, 0-9, _ or -", "username")
+    if len(password) < 8:
+        return _err("password must be at least 8 characters", "password")
+    if not full_name or len(full_name) > 80:
+        return _err("full_name is required (max 80 characters)", "full_name")
+    phone = normalise_phone(phone_raw) if phone_raw else None
+    if phone_raw and phone is None:
+        return _err("enter a valid mobile number", "phone")
+    db = get_db()
+    if db.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+        return _err("username already taken", "username", 409)
+    new_id = db.insert(
+        "INSERT INTO users (username, password_hash, role, full_name, phone) "
+        "VALUES (?, ?, 'operator', ?, ?)",
+        (username, generate_password_hash(password, method="pbkdf2:sha256"),
+         full_name, phone))
+    db.commit()
+    row = db.execute("SELECT * FROM users WHERE id = ?", (new_id,)).fetchone()
+    return jsonify({"operator": _operator_dict(row)}), 201
+
+
+@admin_bp.route("/api/admin/operators/<int:user_id>", methods=["PATCH"])
+@login_required
+@role_required("admin")
+def api_operator_update(user_id):
+    """{active?: bool, password?: str, phone?: str} — deactivate, reset, edit."""
+    from app.services.notify import normalise_phone
+
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    if not db.execute("SELECT 1 FROM users WHERE id = ? AND role = 'operator'",
+                      (user_id,)).fetchone():
+        return _err("operator not found", code=404)
+    sets, params = [], []
+    if "active" in data:
+        sets.append("active = ?"); params.append(1 if data["active"] else 0)
+    if data.get("password"):
+        if len(str(data["password"])) < 8:
+            return _err("password must be at least 8 characters", "password")
+        sets.append("password_hash = ?")
+        params.append(generate_password_hash(str(data["password"]), method="pbkdf2:sha256"))
+    if "phone" in data:
+        phone = normalise_phone(data["phone"]) if data["phone"] else None
+        if data["phone"] and phone is None:
+            return _err("enter a valid mobile number", "phone")
+        sets.append("phone = ?"); params.append(phone)
+    if not sets:
+        return _err("nothing to update", "active")
+    db.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", (*params, user_id))
+    if data.get("active") is False:
+        db.execute("UPDATE tankers SET operator_id = NULL WHERE operator_id = ?", (user_id,))
+    db.commit()
+    row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return jsonify({"operator": _operator_dict(row)})
+
+
+# ---------------------------------------------------------------------------
+# Localities (service areas) — admins can correct centres on the map
+# ---------------------------------------------------------------------------
+def _locality_dict(row):
+    return {"id": row["id"], "name": row["name"], "ward": row["ward"],
+            "population": row["population"], "severity": row["severity"],
+            "lat": row["lat"], "lng": row["lng"]}
+
+
+@admin_bp.route("/api/admin/localities")
+@login_required
+@role_required("admin")
+def api_localities():
+    rows = get_db().execute("SELECT * FROM localities ORDER BY name").fetchall()
+    return jsonify({"localities": [_locality_dict(r) for r in rows]})
+
+
+@admin_bp.route("/api/admin/localities", methods=["POST"])
+@login_required
+@role_required("admin")
+def api_locality_create():
+    """Add a service area: {name, ward, population, severity?, lat, lng}."""
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    ward = str(data.get("ward") or "").strip()
+    if not name or len(name) > 60:
+        return _err("name is required (max 60 characters)", "name")
+    if not ward:
+        return _err("ward is required", "ward")
+    try:
+        population = int(data.get("population"))
+        severity = float(data.get("severity", 5.0))
+    except (TypeError, ValueError):
+        return _err("population must be a whole number", "population")
+    if population < 1 or not 0 <= severity <= 10:
+        return _err("population must be >= 1 and severity 0-10", "population")
+    lat, lng, error = _coord(data, "lat", "lng")
+    if error or lat is None:
+        return _err(error or "pick the locality centre on the map", "lat")
+    db = get_db()
+    if db.execute("SELECT 1 FROM localities WHERE LOWER(name) = LOWER(?)", (name,)).fetchone():
+        return _err("locality already exists", "name", 409)
+    new_id = db.insert(
+        "INSERT INTO localities (name, ward, population, severity, lat, lng) "
+        "VALUES (?, ?, ?, ?, ?, ?)", (name, ward, population, severity, lat, lng))
+    db.commit()
+    row = db.execute("SELECT * FROM localities WHERE id = ?", (new_id,)).fetchone()
+    return jsonify({"locality": _locality_dict(row)}), 201
+
+
+@admin_bp.route("/api/admin/localities/<int:loc_id>", methods=["PATCH"])
+@login_required
+@role_required("admin")
+def api_locality_update(loc_id):
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    if not db.execute("SELECT 1 FROM localities WHERE id = ?", (loc_id,)).fetchone():
+        return _err("locality not found", code=404)
+    sets, params = [], []
+    if "lat" in data or "lng" in data:
+        lat, lng, error = _coord(data, "lat", "lng")
+        if error or lat is None:
+            return _err(error or "lat/lng required", "lat")
+        sets += ["lat = ?", "lng = ?"]; params += [lat, lng]
+    if "population" in data:
+        try:
+            pop = int(data["population"])
+        except (TypeError, ValueError):
+            return _err("population must be a whole number", "population")
+        if pop < 1:
+            return _err("population must be >= 1", "population")
+        sets.append("population = ?"); params.append(pop)
+    if not sets:
+        return _err("nothing to update", "lat")
+    db.execute(f"UPDATE localities SET {', '.join(sets)} WHERE id = ?", (*params, loc_id))
+    db.commit()
+    row = db.execute("SELECT * FROM localities WHERE id = ?", (loc_id,)).fetchone()
+    return jsonify({"locality": _locality_dict(row)})
+
+
+# ---------------------------------------------------------------------------
+# Live map: everything the admin map needs in one call (polled)
+# ---------------------------------------------------------------------------
+@admin_bp.route("/api/admin/map")
+@login_required
+@role_required("admin")
+def api_map():
+    db = get_db()
+    refresh_priorities(db)
+    placeholders = ",".join("?" * len(WAITING_STATUSES))
+    reqs = db.execute(
+        _REQ_SQL + f" WHERE r.status IN ({placeholders}) "
+        "ORDER BY r.priority_score DESC", WAITING_STATUSES).fetchall()
+    requests_out = []
+    for r in reqs:
+        lat, lng = _request_point(r)
+        requests_out.append({
+            "id": r["id"], "locality": r["locality"], "lat": lat, "lng": lng,
+            "exact": r["lat"] is not None, "status": r["status"],
+            "priority_score": r["priority_score"],
+            "required_volume_l": r["required_volume_l"],
+            "vulnerability": r["vulnerability"], "address": r["address"]})
+    tankers = [_tanker_dict(r) for r in db.execute(_TANKER_SQL + " ORDER BY t.id").fetchall()]
+    active = _fetch_deliveries()
+    active = [d for d in active if d["status"] in ("prioritized", "dispatched", "en_route")]
+    cfg = current_app.config
+    return jsonify({
+        "depot": {"name": cfg["DEPOT_NAME"], "lat": cfg["DEPOT_LAT"], "lng": cfg["DEPOT_LNG"]},
+        "requests": requests_out, "tankers": tankers, "deliveries": active,
+        "localities": [_locality_dict(r) for r in db.execute(
+            "SELECT * FROM localities ORDER BY name").fetchall()],
+    })
+
+
+@admin_bp.route("/api/admin/history")
+@login_required
+@role_required("admin")
+def api_history():
+    """Fulfilled deliveries between ?from=YYYY-MM-DD&to=YYYY-MM-DD (inclusive),
+    answered by an in-order range scan of the AVL history BST."""
+    from app.core.dsa import get_history_bst
+
+    start = request.args.get("from") or "0000-01-01"
+    end = request.args.get("to") or "9999-12-31"
+    for field, value in (("from", start), ("to", end)):
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return _err(f"{field} must be a date (YYYY-MM-DD)", field)
+    rows = get_history_bst().search_range(start + " 00:00:00", end + " 23:59:59")
+    keep = ("id", "request_id", "tanker_reg", "allocated_volume_l", "actual_volume_l",
+            "route_distance_km", "assigned_at", "delivered_at", "confirmed_by")
+    return jsonify({"deliveries": [{k: r.get(k) for k in keep} for r in rows],
+                    "count": len(rows)})

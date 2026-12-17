@@ -258,11 +258,18 @@ async function loadFleet() {
         `<option value="">— no tankers available —</option>`;
       return;
     }
+    if ($("fleet-count")) $("fleet-count").textContent = `${rows.length} tanker${rows.length === 1 ? "" : "s"}`;
+    const opOptions = (sel) => `<option value="">— none —</option>` + operators
+      .filter((o) => o.active).map((o) => `<option value="${o.id}"${o.id === sel ? " selected" : ""}>${esc(o.full_name)}</option>`).join("");
     $("fleet-body").innerHTML = rows.map((t) => `
       <tr>
-        <td class="mono">${esc(t.reg_no)}</td>
+        <td class="mono">${esc(t.reg_no)}${t.driver_name ? `<div class="small muted">${esc(t.driver_name)}</div>` : ""}</td>
         <td>${litres(t.capacity_l)}</td>
-        <td>${esc(t.driver_name || "—")}</td>
+        <td>
+          <select class="input fleet-operator" data-id="${t.id}" aria-label="Operator for ${esc(t.reg_no)}">
+            ${opOptions(t.operator_id)}
+          </select>
+        </td>
         <td>
           <select class="input fleet-status" data-id="${t.id}"
                   data-prev="${esc(t.status)}"
@@ -276,6 +283,19 @@ async function loadFleet() {
     showTable("fleet");
     $("fleet-body").querySelectorAll(".fleet-status").forEach((sel) => {
       sel.addEventListener("change", () => patchTankerStatus(sel));
+    });
+    $("fleet-body").querySelectorAll(".fleet-operator").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        sel.disabled = true;
+        try {
+          const data = await getJSON(`/api/admin/fleet/${sel.dataset.id}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ operator_id: sel.value ? Number(sel.value) : null }) });
+          showAlert("fleet-alert", "success",
+            `${data.tanker.reg_no} → ${data.tanker.operator_name || "no operator"}.`);
+        } catch (err) { showAlert("fleet-alert", "error", err.message); }
+        finally { sel.disabled = false; }
+      });
     });
 
     // manual-allocation tanker dropdown: available tankers only
@@ -415,7 +435,7 @@ async function postAllocate(payload, button) {
       `Allocation saved — ${data.allocations.length} tanker run(s).`);
     await Promise.all([
       loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(),
-      loadAudit(),
+      loadAudit(), loadMap(),
     ]);
   } catch (err) {
     const boxId = err.field && FIELD_ERROR_BOX[err.field];
@@ -511,6 +531,8 @@ async function exportCsv() {
 
 // ---------- Add Tanker Modal -----------------------------------------------
 function showAddTankerModal() {
+  $("tanker-operator").innerHTML = `<option value="">— none —</option>` + operators
+    .filter((o) => o.active).map((o) => `<option value="${o.id}">${esc(o.full_name)}</option>`).join("");
   $("card-add-tanker").classList.remove("hidden");
   $("tanker-reg").focus();
   clearTankerFormErrors();
@@ -554,11 +576,12 @@ async function saveTanker() {
     const data = await getJSON("/api/admin/fleet", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reg_no, capacity_l, driver_name, base_node }),
+      body: JSON.stringify({ reg_no, capacity_l, driver_name, base_node,
+        operator_id: $("tanker-operator").value ? Number($("tanker-operator").value) : null }),
     });
     showAlert("page-alert", "success", `Tanker ${data.tanker.reg_no} added.`);
     hideAddTankerModal();
-    await Promise.all([loadStats(), loadFleet(), loadDeliveries()]);
+    await Promise.all([loadStats(), loadFleet(), loadDeliveries(), loadMap()]);
   } catch (err) {
     if (err.field === "reg_no") {
       $("tanker-reg-error").textContent = err.message;
@@ -579,15 +602,165 @@ function wireAddTankerControls() {
   $("btn-save-tanker").addEventListener("click", saveTanker);
 }
 
+// ---------- operators ------------------------------------------------------
+let operators = [];
+
+async function loadOperators() {
+  setState("ops", "loading", "Loading operators…");
+  try {
+    const data = await getJSON("/api/admin/operators");
+    operators = data.operators || [];
+    if (!operators.length) {
+      setState("ops", "empty", "No operators yet",
+        "Add a driver account above, then assign it to a tanker in the Fleet table.");
+      return;
+    }
+    $("ops-body").innerHTML = operators.map((o) => `
+      <tr>
+        <td>${esc(o.full_name)}</td>
+        <td class="mono">${esc(o.username)}</td>
+        <td>${esc(o.phone || "—")}</td>
+        <td>${o.active ? '<span class="badge badge-green">active</span>' : '<span class="badge">disabled</span>'}</td>
+        <td><button class="btn btn-secondary btn-sm op-toggle" data-id="${o.id}" data-active="${o.active ? 1 : 0}" type="button">
+          ${o.active ? "Disable" : "Enable"}</button></td>
+      </tr>`).join("");
+    showTable("ops");
+    $("ops-body").querySelectorAll(".op-toggle").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await getJSON(`/api/admin/operators/${b.dataset.id}`, { method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ active: b.dataset.active !== "1" }) });
+        await loadOperators(); loadFleet();
+      } catch (err) { showAlert("ops-alert", "error", err.message); b.disabled = false; }
+    }));
+  } catch (err) {
+    setState("ops", "error", "Couldn't load operators", err.message, loadOperators);
+  }
+}
+
+async function createOperator(e) {
+  e.preventDefault();
+  const body = {
+    full_name: $("op-full_name").value.trim(), username: $("op-username").value.trim(),
+    password: $("op-password").value, phone: $("op-phone").value.trim(),
+  };
+  try {
+    await getJSON("/api/admin/operators", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    showAlert("ops-alert", "success", `Operator ${body.username} created. Assign them a tanker in the Fleet table.`);
+    $("op-form").reset();
+    await loadOperators(); loadFleet();
+  } catch (err) { showAlert("ops-alert", "error", err.message); }
+}
+
+// ---------- live map -------------------------------------------------------
+let adminMap = null;
+let mapLayer = null;
+let mapData = null;
+let mapFitted = false;
+
+async function loadMap() {
+  if (!window.AquaMaps || !AquaMaps.available || !$("admin-map")) return;
+  if (!adminMap) {
+    adminMap = AquaMaps.createMap($("admin-map"), { zoom: 13 });
+    mapLayer = L.layerGroup().addTo(adminMap);
+    adminMap.on("click", onMapClickMove);
+  }
+  try { mapData = await getJSON("/api/admin/map"); }
+  catch (err) { $("move-hint").textContent = "Map data unavailable: " + err.message; return; }
+  mapLayer.clearLayers();
+  const fitList = [];
+  const d = mapData.depot;
+  L.marker([d.lat, d.lng], { icon: L.divIcon({ className: "",
+    html: '<div class="depot-icon" style="width:26px;height:22px">D</div>', iconSize: [26, 22], iconAnchor: [13, 11] }) })
+    .bindPopup(`<strong>${esc(d.name)}</strong><br>Depot`).addTo(mapLayer);
+  fitList.push([d.lat, d.lng]);
+  mapData.localities.forEach((l) => {
+    if (l.lat == null) return;
+    L.circle([l.lat, l.lng], { radius: 350, color: "#90a4ae", weight: 1, fillOpacity: 0.05 })
+      .bindTooltip(esc(l.name)).addTo(mapLayer);
+  });
+  mapData.deliveries.forEach((del) => {
+    const line = AquaMaps.drawRoute(mapLayer, del.route_geometry, { weight: 4,
+      color: del.status === "prioritized" ? "#78909c" : "#1565c0",
+      estimate: (del.route_provider || "").startsWith("estimate") });
+    if (line) line.bindPopup(`Delivery #${del.id} · ${esc(del.tanker_reg)} → ${esc(del.locality)}<br>` +
+      `${del.route_distance_km ?? "?"} km · ~${del.route_duration_min != null ? Math.round(del.route_duration_min) : "?"} min · ${esc(del.status)}`);
+  });
+  mapData.requests.forEach((r) => {
+    const m = L.circleMarker([r.lat, r.lng], { radius: 9, weight: 2, color: "#fff",
+      fillColor: AquaMaps.priorityColor(r.priority_score), fillOpacity: 0.95 })
+      .bindPopup(`<strong>Request #${r.id}</strong> · ${esc(r.locality)}<br>` +
+        `Priority ${r.priority_score ?? "—"} · ${litres(r.required_volume_l)}<br>` +
+        `${esc(r.vulnerability)} · ${esc(r.status)}` +
+        (r.address ? `<br><span class="small">${esc(r.address)}</span>` : "") +
+        (r.exact ? "" : `<br><em class="small">approximate (locality centre)</em>`))
+      .addTo(mapLayer);
+    fitList.push([r.lat, r.lng]);
+  });
+  mapData.tankers.forEach((t) => {
+    const live = t.current_lat != null && t.location_updated_at;
+    const lat = live ? t.current_lat : t.base_lat;
+    const lng = live ? t.current_lng : t.base_lng;
+    if (lat == null) return;
+    L.marker([lat, lng], { icon: AquaMaps.tankerIcon(String(Math.round(t.capacity_l / 1000)) + "k", !!live) })
+      .bindPopup(`<strong>${esc(t.reg_no)}</strong> · ${litres(t.capacity_l)}<br>${esc(t.status)}` +
+        `${t.operator_name ? " · " + esc(t.operator_name) : ""}` +
+        (live ? `<br>GPS ${esc(t.location_updated_at)} UTC` : "<br>at base"))
+      .addTo(mapLayer);
+    fitList.push([lat, lng]);
+  });
+  if (!mapFitted) { AquaMaps.fit(adminMap, fitList, 14); mapFitted = true; }
+  fillMoveTargets();
+}
+
+function fillMoveTargets() {
+  const sel = $("move-target");
+  const keep = sel.value;
+  sel.innerHTML = `<option value="">— pick a locality or tanker base —</option>` +
+    `<optgroup label="Localities">` + mapData.localities.map((l) =>
+      `<option value="loc:${l.id}">${esc(l.name)}</option>`).join("") + `</optgroup>` +
+    `<optgroup label="Tanker bases">` + mapData.tankers.map((t) =>
+      `<option value="tanker:${t.id}">${esc(t.reg_no)}</option>`).join("") + `</optgroup>`;
+  sel.value = keep;
+  $("move-hint").textContent = sel.value ? "Now click the correct spot on the map." : "";
+}
+
+async function onMapClickMove(e) {
+  const target = $("move-target").value;
+  if (!target) return;
+  const [kind, id] = target.split(":");
+  const lat = +e.latlng.lat.toFixed(6), lng = +e.latlng.lng.toFixed(6);
+  try {
+    if (kind === "loc") {
+      await getJSON(`/api/admin/localities/${id}`, { method: "PATCH",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lng }) });
+    } else {
+      await getJSON(`/api/admin/fleet/${id}`, { method: "PATCH",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ base_lat: lat, base_lng: lng }) });
+    }
+    $("move-target").value = "";
+    $("move-hint").textContent = "Location saved.";
+    loadMap();
+  } catch (err) { $("move-hint").textContent = err.message; }
+}
+
 // ---------- boot -----------------------------------------------------------
 document.addEventListener("DOMContentLoaded", () => {
   refreshManualOptions();
   wireAllocationControls();
   wireAddTankerControls();
   $("btn-csv").addEventListener("click", exportCsv);
+  $("op-form").addEventListener("submit", createOperator);
+  $("move-target").addEventListener("change", () => {
+    $("move-hint").textContent = $("move-target").value ? "Now click the correct spot on the map." : "";
+  });
+  setInterval(() => { if (!document.hidden) { loadMap(); loadStats(); } }, 20000);
+  loadOperators().then(loadFleet);
   Promise.all([
-    loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(),
-    loadAudit(),
+    loadStats(), loadBoard(), loadQueue(), loadDeliveries(),
+    loadAudit(), loadMap(),
   ]).catch(() => {
     /* every loader already renders its own error state */
   });

@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}AquaPriority{% endblock %} · AquaPriority</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/maps.css') }}">
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -12,7 +15,7 @@
   <header class="app-header">
     <div class="brand">
       AquaPriority
-      <span class="brand-sub">Smart Emergency Water Distribution · Mangaluru (simulated)</span>
+      <span class="brand-sub">Emergency Water Distribution · Mangaluru</span>
     </div>
     <nav>
       {% block nav %}
@@ -39,10 +42,14 @@
 
   <!-- ===== Footer ===== -->
   <footer class="app-footer">
-    AquaPriority prototype · Simulated Mangaluru data — not live municipal records ·
-    Course-level PBL, Dept. of ICBS, St Joseph Engineering College
+    AquaPriority · Mangaluru emergency water distribution ·
+    Maps &amp; routing &copy; OpenStreetMap contributors
   </footer>
 
+  <script>window.AQUA_MAP = {{ map_config | tojson }};</script>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script src="{{ url_for('static', filename='js/maps.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

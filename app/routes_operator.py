@@ -6,11 +6,13 @@ Implements API.md §Operator portal:
   - POST /api/deliveries/<id>/status      Advance status (prioritized->dispatched->en_route->fulfilled)
   - POST /api/deliveries/<id>/confirm     Record actual volume + recipient confirmation
 """
+import json
 from functools import wraps
 from flask import Blueprint, g, jsonify, redirect, render_template, request, session, url_for
 
 from app import get_db
-from app.core.dsa import get_history_bst, log_event, sync_request
+from app.core.dsa import sync_request
+from app.services import notify
 
 try:
     from app.auth import login_required, role_required
@@ -116,6 +118,16 @@ def _serialize_delivery(row) -> dict:
         "vulnerability": row["vulnerability"],
         "priority_score": float(row["priority_score"]) if row["priority_score"] is not None else None,
         "recipient_name": row["recipient_name"],
+        "recipient_phone": row["recipient_phone"],
+        "address": row["address"],
+        "dest_lat": row["dest_lat"],
+        "dest_lng": row["dest_lng"],
+        "route_duration_min": float(row["route_duration_min"]) if row["route_duration_min"] is not None else None,
+        "route_provider": row["route_provider"],
+        "route_geometry": json.loads(row["route_geometry"]) if row["route_geometry"] else None,
+        "tanker_lat": row["tanker_lat"],
+        "tanker_lng": row["tanker_lng"],
+        "tanker_location_at": row["tanker_location_at"],
     }
 
 
@@ -124,10 +136,14 @@ def _fetch_delivery(db, delivery_id: int):
         """
         SELECT d.*,
                t.reg_no AS tanker_reg, t.capacity_l, t.driver_name,
+               t.operator_id AS tanker_operator_id,
+               t.current_lat AS tanker_lat, t.current_lng AS tanker_lng,
+               t.location_updated_at AS tanker_location_at,
                r.household_size, r.vulnerability, r.priority_score,
-               r.required_volume_l, r.status AS request_status,
+               r.required_volume_l, r.status AS request_status, r.address,
+               COALESCE(r.lat, l.lat) AS dest_lat, COALESCE(r.lng, l.lng) AS dest_lng,
                l.name AS locality, l.ward,
-               u.full_name AS recipient_name
+               u.full_name AS recipient_name, u.phone AS recipient_phone
         FROM deliveries d
         JOIN tankers t ON t.id = d.tanker_id
         JOIN requests r ON r.id = d.request_id
@@ -140,17 +156,13 @@ def _fetch_delivery(db, delivery_id: int):
 
 
 def _record_audit(db, request_id: int, delivery_id: int, event: str, detail: str) -> None:
-    cur = db.execute(
+    db.execute(
         """
         INSERT INTO audit_log (request_id, delivery_id, event, detail)
         VALUES (?, ?, ?, ?)
         """,
         (request_id, delivery_id, event, detail),
     )
-    # Mirror into the shared append-only linked list (O(1) tail append).
-    row = db.execute("SELECT * FROM audit_log WHERE id = ?", (cur.lastrowid,)).fetchone()
-    if row is not None:
-        log_event(dict(row))
 
 
 def _finalize_delivery_side_effects(db, delivery_row) -> None:
@@ -199,16 +211,21 @@ def assigned_deliveries():
         """
         SELECT d.*,
                t.reg_no AS tanker_reg, t.capacity_l, t.driver_name,
+               t.operator_id AS tanker_operator_id,
+               t.current_lat AS tanker_lat, t.current_lng AS tanker_lng,
+               t.location_updated_at AS tanker_location_at,
                r.household_size, r.vulnerability, r.priority_score,
-               r.required_volume_l, r.status AS request_status,
+               r.required_volume_l, r.status AS request_status, r.address,
+               COALESCE(r.lat, l.lat) AS dest_lat, COALESCE(r.lng, l.lng) AS dest_lng,
                l.name AS locality, l.ward,
-               u.full_name AS recipient_name
+               u.full_name AS recipient_name, u.phone AS recipient_phone
         FROM deliveries d
         JOIN tankers t ON t.id = d.tanker_id
         JOIN requests r ON r.id = d.request_id
         JOIN localities l ON l.id = r.locality_id
         JOIN users u ON u.id = r.user_id
-        WHERE d.operator_id = ? OR d.operator_id IS NULL
+        WHERE d.operator_id = ?
+           OR (d.operator_id IS NULL AND (t.operator_id = ? OR t.operator_id IS NULL))
         ORDER BY
             CASE d.status
                 WHEN 'en_route' THEN 1
@@ -220,7 +237,7 @@ def assigned_deliveries():
             d.assigned_at DESC,
             d.id DESC
         """,
-        (user_id,),
+        (user_id, user_id),
     ).fetchall()
     return jsonify({"deliveries": [_serialize_delivery(r) for r in rows]}), 200
 
@@ -236,7 +253,8 @@ def update_status(delivery_id: int):
         return jsonify({"error": "Delivery not found."}), 404
 
     user_id = _current_user_id()
-    if row["operator_id"] is not None and row["operator_id"] != user_id:
+    owner = row["operator_id"] or row["tanker_operator_id"]
+    if owner is not None and owner != user_id:
         return jsonify({"error": "Delivery is assigned to another operator."}), 403
 
     payload = request.get_json(silent=True)
@@ -301,15 +319,15 @@ def update_status(delivery_id: int):
     )
     db.commit()
     sync_request(db, row["request_id"])
-
-    # Insert into HistoryBST for O(log K + R) historical range queries
-    try:
-        bst = get_history_bst()
-        updated = _fetch_delivery(db, delivery_id)
-        if updated and updated["delivered_at"]:
-            bst.insert(updated["delivered_at"], dict(updated))
-    except Exception:
-        pass  # DSA sync best-effort; DB is source of truth
+    if target == "dispatched":
+        eta = row["route_duration_min"]
+        notify.notify_request_owner(
+            db, row["request_id"],
+            f"tanker {row['tanker_reg']} has left with your water"
+            + (f", about {eta:.0f} min away." if eta else "."))
+    elif target == "fulfilled":
+        notify.notify_request_owner(
+            db, row["request_id"], f"delivery #{delivery_id} marked delivered. Thank you.")
 
     updated = _fetch_delivery(db, delivery_id)
     return jsonify({"delivery": _serialize_delivery(updated)}), 200
@@ -326,7 +344,8 @@ def confirm_delivery(delivery_id: int):
         return jsonify({"error": "Delivery not found."}), 404
 
     user_id = _current_user_id()
-    if row["operator_id"] is not None and row["operator_id"] != user_id:
+    owner = row["operator_id"] or row["tanker_operator_id"]
+    if owner is not None and owner != user_id:
         return jsonify({"error": "Delivery is assigned to another operator."}), 403
 
     if row["status"] not in ("en_route", "fulfilled"):
@@ -417,15 +436,9 @@ def confirm_delivery(delivery_id: int):
     )
     db.commit()
     sync_request(db, row["request_id"])
-
-    # Insert into HistoryBST for O(log K + R) historical range queries
-    try:
-        bst = get_history_bst()
-        updated = _fetch_delivery(db, delivery_id)
-        if updated and updated["delivered_at"]:
-            bst.insert(updated["delivered_at"], dict(updated))
-    except Exception:
-        pass  # DSA sync best-effort; DB is source of truth
+    notify.notify_request_owner(
+        db, row["request_id"],
+        f"{actual_volume_l:,} L delivered and confirmed by {confirmed_by}.")
 
     updated = _fetch_delivery(db, delivery_id)
     return jsonify({"delivery": _serialize_delivery(updated)}), 200

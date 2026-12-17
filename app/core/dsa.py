@@ -1,61 +1,72 @@
-"""Shared in-memory DSA instances (owned by Deon / W4).
+"""DSA structures built from the database, per request.
 
-Initialised once on app startup from the seeded DB, then kept in sync
-by the route handlers so the algorithms work on live app state:
+On a serverless host (Vercel) every request may run on a different
+instance, so long-lived in-memory singletons would drift out of sync.
+Instead each structure is built from the database the first time a
+request needs it and cached on flask.g for the rest of that request:
 
-  request_store  — Hash map (RequestStore): O(1) lookup by id / locality
-  history_bst    — AVL BST (HistoryBST): fulfilled deliveries by timestamp
-  delivery_log   — Linked list (DeliveryLog): append-only audit trail
+  get_request_store() — Hash map (RequestStore): O(1) lookup by id / locality
+  get_history_bst()   — AVL BST (HistoryBST): fulfilled deliveries by time
+  get_delivery_log()  — Linked list (DeliveryLog): append-only audit trail
 
-The database stays the source of truth; these structures are rebuilt
-from it on startup and updated whenever a route changes a record.
+The database stays the single source of truth.
 """
+from flask import g
+
 from algorithms.audit_list import DeliveryLog
 from algorithms.hash_store import RequestStore
 from algorithms.history_bst import HistoryBST
-from algorithms.priority_heap import priority_score
 from app import get_db
-
-# Singleton instances (populated by init_dsa())
-request_store: RequestStore | None = None
-history_bst: HistoryBST | None = None
-delivery_log: DeliveryLog | None = None
 
 # Requests still waiting for water — their wait time keeps growing.
 WAITING_STATUSES = ("requested", "prioritized", "partial")
 
 
-def init_dsa() -> None:
-    """Load requests, fulfilled deliveries and the audit trail into memory.
+def init_dsa() -> None:  # kept for backwards compatibility
+    """No-op: structures are now built lazily per request."""
 
-    Called once from create_app() after seed_db(). Safe to call multiple
-    times (rebuilds from current DB state).
-    """
-    global request_store, history_bst, delivery_log
+
+def get_request_store() -> RequestStore:
+    if "dsa_store" not in g:
+        store = RequestStore()
+        for row in get_db().execute(
+                "SELECT r.*, l.name AS locality FROM requests r "
+                "JOIN localities l ON l.id = r.locality_id ORDER BY r.id").fetchall():
+            store.put(dict(row))
+        g.dsa_store = store
+    return g.dsa_store
+
+
+def get_history_bst() -> HistoryBST:
+    if "dsa_bst" not in g:
+        bst = HistoryBST()
+        for row in get_db().execute(
+                "SELECT d.*, t.reg_no AS tanker_reg, t.capacity_l "
+                "FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
+                "WHERE d.status = 'fulfilled' AND d.delivered_at IS NOT NULL "
+                "ORDER BY d.delivered_at").fetchall():
+            bst.insert(row["delivered_at"], dict(row))
+        g.dsa_bst = bst
+    return g.dsa_bst
+
+
+def get_delivery_log(limit: int | None = None) -> DeliveryLog:
+    """Audit trail as a linked list (optionally only the newest `limit`)."""
+    log = DeliveryLog()
     db = get_db()
-
-    request_store = RequestStore()
-    rows = db.execute(
-        "SELECT r.*, l.name AS locality FROM requests r "
-        "JOIN localities l ON l.id = r.locality_id ORDER BY r.id"
-    ).fetchall()
+    if limit:
+        rows = db.execute(
+            "SELECT * FROM (SELECT * FROM audit_log ORDER BY id DESC LIMIT ?) t "
+            "ORDER BY id", (int(limit),)).fetchall()
+    else:
+        rows = db.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
     for row in rows:
-        request_store.put(dict(row))
+        log.append(dict(row))
+    return log
 
-    history_bst = HistoryBST()
-    del_rows = db.execute(
-        "SELECT d.*, t.reg_no AS tanker_reg, t.capacity_l "
-        "FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
-        "WHERE d.status = 'fulfilled' AND d.delivered_at IS NOT NULL "
-        "ORDER BY d.delivered_at"
-    ).fetchall()
-    for row in del_rows:
-        record = dict(row)
-        history_bst.insert(record["delivered_at"], record)
 
-    delivery_log = DeliveryLog()
-    for row in db.execute("SELECT * FROM audit_log ORDER BY id").fetchall():
-        delivery_log.append(dict(row))
+def audit_count() -> int:
+    return int(get_db().execute("SELECT COUNT(*) FROM audit_log").fetchone()[0])
 
 
 def refresh_priorities(db) -> None:
@@ -65,59 +76,22 @@ def refresh_priorities(db) -> None:
     so without this the wait term would stay 0 forever and old requests
     would never climb the board. Called before any ranking is shown.
     """
-    placeholders = ",".join("?" * len(WAITING_STATUSES))
-    db.execute(
-        "UPDATE requests SET wait_hours = ROUND(MAX(0, "
-        "(julianday('now') - julianday(created_at)) * 24.0), 2) "
-        f"WHERE status IN ({placeholders})",
-        WAITING_STATUSES,
-    )
-    rows = db.execute(
-        "SELECT id, severity, wait_hours, population_served FROM requests "
-        f"WHERE status IN ({placeholders})",
-        WAITING_STATUSES,
-    ).fetchall()
-    for row in rows:
-        db.execute(
-            "UPDATE requests SET priority_score = ? WHERE id = ?",
-            (priority_score(row["severity"], row["wait_hours"],
-                            row["population_served"]), row["id"]),
-        )
+    db.refresh_wait_and_priority(WAITING_STATUSES)
     db.commit()
 
 
 def sync_request(db, request_id: int) -> None:
-    """Re-read one request from the DB into the hash map (O(1) put)."""
-    if request_store is None:
-        return
-    row = db.execute(
-        "SELECT r.*, l.name AS locality FROM requests r "
-        "JOIN localities l ON l.id = r.locality_id WHERE r.id = ?",
-        (request_id,),
-    ).fetchone()
-    if row is not None:
-        request_store.put(dict(row))
+    """Keep this request's cached hash-map entry fresh within the request."""
+    if "dsa_store" in g:
+        row = db.execute(
+            "SELECT r.*, l.name AS locality FROM requests r "
+            "JOIN localities l ON l.id = r.locality_id WHERE r.id = ?",
+            (request_id,)).fetchone()
+        if row is not None:
+            g.dsa_store.put(dict(row))
 
 
 def log_event(record: dict) -> None:
-    """Append an audit record to the in-memory linked list (O(1))."""
-    if delivery_log is not None:
-        delivery_log.append(record)
-
-
-def get_request_store() -> RequestStore:
-    if request_store is None:
-        raise RuntimeError("DSA not initialised -- call init_dsa() first")
-    return request_store
-
-
-def get_history_bst() -> HistoryBST:
-    if history_bst is None:
-        raise RuntimeError("DSA not initialised -- call init_dsa() first")
-    return history_bst
-
-
-def get_delivery_log() -> DeliveryLog:
-    if delivery_log is None:
-        raise RuntimeError("DSA not initialised -- call init_dsa() first")
-    return delivery_log
+    """Audit rows live in the DB; the linked list is rebuilt on read."""
+    if "dsa_log" in g:
+        g.dsa_log.append(record)

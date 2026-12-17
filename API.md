@@ -159,3 +159,29 @@ appends an audit event. `actual_volume_l` ≤ `allocated_volume_l` else 400.
 | `/admin`, `/algorithms` | W4 | `templates/admin/` |
 
 All pages extend `templates/base.html` and use `static/css/tokens.css`.
+
+---
+
+## v2 additions — maps, tracking, accounts
+
+All coordinates are WGS84 `lat`/`lng`. Route geometry is `[[lat, lng], ...]`.
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| POST | `/api/requests` | resident | Now also accepts `lat`, `lng`, `address`. `locality` optional when a pin is given (nearest locality is used). Pins outside `SERVICE_RADIUS_KM` → 400 `field: lat`. |
+| GET | `/api/requests/<id>/tracking` | owner, admin | `{destination, deliveries:[{route_geometry, route_distance_km, route_duration_min, tanker_position, remaining_km, eta_min, …}]}` |
+| GET | `/api/geo/search?q=` | any signed-in | `{results:[{label, lat, lng}]}` (ORS → Nominatim) |
+| GET | `/api/geo/reverse?lat=&lng=` | any signed-in | `{address}` |
+| POST | `/api/deliveries/<id>/location` | operator | `{lat, lng}` → stores tanker GPS; returns `{remaining_km, eta_min}` |
+| POST | `/api/deliveries/<id>/reroute` | operator, admin | optional `{lat, lng}`; recomputes route |
+| GET | `/api/admin/map` | admin | depot, waiting requests, tankers, active deliveries, localities |
+| GET/POST | `/api/admin/operators` | admin | list / create `{username, password, full_name, phone?}` |
+| PATCH | `/api/admin/operators/<id>` | admin | `{active?, password?, phone?}` |
+| GET/POST | `/api/admin/localities` | admin | list / create `{name, ward, population, severity?, lat, lng}` |
+| PATCH | `/api/admin/localities/<id>` | admin | `{lat, lng}` and/or `{population}` |
+| PATCH | `/api/admin/fleet/<id>` | admin | now also `driver_name`, `operator_id`, `base_lat`, `base_lng` |
+| GET | `/api/admin/history?from=&to=` | admin | fulfilled deliveries via AVL BST range scan |
+| GET | `/api/admin/audit?limit=` | admin | newest audit events (linked list) |
+
+Allocation responses now include `delivery_id`, `route_duration_min`, `route_provider`.
+Deliveries include `route_geometry`, `route_duration_min`, `route_provider`, `dest_lat`, `dest_lng`.

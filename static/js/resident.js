@@ -123,7 +123,9 @@
     const str = String(rawValue ?? "").trim();
 
     if (name === "locality") {
-      if (!str) return "Please select one of the 10 Mangaluru localities.";
+      if (!str && !(picker && picker.value)) {
+        return "Mark your location on the map, or choose your locality.";
+      }
       return "";
     }
 
@@ -415,7 +417,7 @@
                   Planned: ${formatNumber(d.planned_volume_l)} L
                   ${d.driver_name ? ` · Operator: ${escapeHtml(d.driver_name)}` : ""}
                 </div>
-                ${renderRouteHtml(d.route_path, d.route_distance_km)}
+                ${d.route_distance_km != null ? `<div class="small" style="margin-top:6px;">Route: <strong>${escapeHtml(d.route_distance_km)} km</strong>${d.route_duration_min != null ? ` · about <strong>${Math.round(d.route_duration_min)} min</strong> drive` : ""} <span class="provider-note">(${escapeHtml(d.route_provider || "")})</span></div>` : ""}
                 ${confirmedBlock}
               </div>
             `;
@@ -463,11 +465,110 @@
         </div>
       </div>
 
-      <h3 style="font-size:15px;margin-bottom:var(--space-2);">Assigned Deliveries &amp; Simulated Route</h3>
+      <h3 style="font-size:15px;margin-bottom:var(--space-2);">Live map</h3>
+      <div class="row mb-2" id="track-status" aria-live="polite"></div>
+      <div id="track-map" class="map"></div>
+      <div class="map-legend"><span><i style="background:#c62828"></i>Your delivery point</span>
+        <span><i style="background:#00897b"></i>Tanker (live)</span><span><i style="background:#1565c0"></i>Planned route</span></div>
+
+      <h3 style="font-size:15px;margin:var(--space-4) 0 var(--space-2);">Assigned deliveries</h3>
       ${deliveryHtml}
     `;
 
     setVisibleSection("detail", "content");
+    startTracking(req.id);
+  }
+
+  // ---------- Live tracking map ----------
+  let trackTimer = null;
+  let trackMap = null;
+  let trackLayers = [];
+
+  function stopTracking() {
+    if (trackTimer) clearInterval(trackTimer);
+    trackTimer = null;
+  }
+
+  async function refreshTracking(reqId, firstLoad) {
+    if (!window.AquaMaps || !AquaMaps.available) return;
+    const el = $("track-map");
+    if (!el) return stopTracking();
+    let data;
+    try { data = await AquaMaps.getJSON(`/api/requests/${reqId}/tracking`); }
+    catch (e) { $("track-status").textContent = "Live map unavailable: " + e.message; return; }
+    if (!trackMap || trackMap.getContainer() !== el) {
+      trackMap = AquaMaps.createMap(el);
+      AquaMaps.depotMarker(trackMap);
+      trackLayers = [];
+    }
+    trackLayers.forEach((l) => trackMap.removeLayer(l));
+    trackLayers = [];
+    const dest = data.destination;
+    const fitList = [];
+    if (dest.lat != null) {
+      const m = L.marker([dest.lat, dest.lng], { icon: AquaMaps.destIcon() })
+        .bindPopup(escapeHtml(dest.address || dest.locality)).addTo(trackMap);
+      trackLayers.push(m); fitList.push(m);
+    }
+    let statusHtml = "";
+    let live = false;
+    (data.deliveries || []).forEach((d) => {
+      if (d.status === "fulfilled") return;
+      const line = AquaMaps.drawRoute(trackMap, d.route_geometry,
+        { estimate: (d.route_provider || "").startsWith("estimate") });
+      if (line) { trackLayers.push(line); fitList.push(line); }
+      if (d.tanker_position) {
+        live = true;
+        const t = L.marker([d.tanker_position.lat, d.tanker_position.lng],
+          { icon: AquaMaps.tankerIcon("T", true) }).bindPopup("Tanker " + escapeHtml(d.tanker_reg)).addTo(trackMap);
+        trackLayers.push(t); fitList.push(t);
+        statusHtml += `<span class="eta-chip">Tanker ${escapeHtml(d.tanker_reg)}: ${d.remaining_km} km away${d.eta_min != null ? ` · ETA ~${Math.max(1, Math.round(d.eta_min))} min` : ""}</span> `;
+      } else if (d.status === "dispatched" || d.status === "en_route") {
+        statusHtml += `<span class="badge badge-blue">Tanker ${escapeHtml(d.tanker_reg)} is on the way (waiting for GPS)</span> `;
+      } else {
+        statusHtml += `<span class="badge">Tanker ${escapeHtml(d.tanker_reg)} assigned${d.route_duration_min ? ` · ~${Math.round(d.route_duration_min)} min drive once it leaves` : ""}</span> `;
+      }
+    });
+    $("track-status").innerHTML = statusHtml || '<span class="muted small">No tanker on the way yet.</span>';
+    if (firstLoad) AquaMaps.fit(trackMap, fitList);
+    const active = ["allocated", "partial", "dispatched", "en_route", "prioritized", "requested"].includes(data.status);
+    if (!active || !el.isConnected) stopTracking();
+    return live;
+  }
+
+  function startTracking(reqId) {
+    stopTracking();
+    refreshTracking(reqId, true);
+    trackTimer = setInterval(() => {
+      if (document.hidden) return;
+      refreshTracking(reqId, false);
+    }, 20000);
+  }
+
+  // ---------- Location picker ----------
+  let picker = null;
+  function initPicker() {
+    if (!window.AquaMaps || !AquaMaps.available || !$("loc-map")) return;
+    picker = AquaMaps.locationPicker({
+      mapEl: $("loc-map"),
+      searchInput: $("loc-search"), searchBtn: $("loc-search-btn"),
+      resultsEl: $("loc-results"), gpsBtn: $("loc-gps-btn"),
+      onChange: (v) => {
+        $("loc-selected").innerHTML = v
+          ? `Delivery point: <strong>${escapeHtml(v.address || (v.lat + ", " + v.lng))}</strong>`
+          : "";
+        setFieldError("locality", "");
+      },
+    });
+    const sel = $("locality");
+    const centre = () => {
+      const o = sel.options[sel.selectedIndex];
+      if (o && o.dataset.lat && o.dataset.lat !== "None" && !(picker && picker.value)) {
+        picker.centreOn(parseFloat(o.dataset.lat), parseFloat(o.dataset.lng));
+      }
+    };
+    sel.addEventListener("change", centre);
+    centre();
   }
 
   // ---------- API calls ----------
@@ -563,8 +664,10 @@
       return;
     }
 
+    const pin = picker && picker.value;
     const payload = {
       locality: $("locality").value.trim(),
+      ...(pin ? { lat: pin.lat, lng: pin.lng, address: pin.address || undefined } : {}),
       household_size: Number.parseInt($("household_size").value.trim(), 10),
       required_volume_l: Number.parseInt($("required_volume_l").value.trim(), 10),
       days_without_supply: Number.parseInt($("days_without_supply").value.trim(), 10),
@@ -608,6 +711,7 @@
       $("required_volume_l").value = "";
       setFieldError("required_volume_l", "");
       await loadMyRequests();
+      if (created?.id) loadRequestDetail(created.id, true);
     } catch (err) {
       showFormAlert(
         err?.message || "Network error while submitting request.",
@@ -622,6 +726,7 @@
   // ---------- Event wiring ----------
   document.addEventListener("DOMContentLoaded", () => {
     initFormValidation();
+    initPicker();
 
     const form = $("shortage-form");
     if (form) form.addEventListener("submit", handleFormSubmit);

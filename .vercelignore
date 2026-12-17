@@ -1,0 +1,9 @@
+tests/
+tasks/
+*.pptx
+extract_slides.py
+create_updated_pptx.py
+aqua.db
+.env
+Dockerfile
+.dockerignore

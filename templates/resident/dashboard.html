@@ -110,7 +110,7 @@
     <div>
       <h1 class="page-title">Resident Water Shortage Portal</h1>
       <p class="page-subtitle mb-0">
-        Submit shortage requests, check your live priority rank, and track tanker dispatch across simulated Mangaluru wards.
+        Report a water shortage, see your priority, and follow your tanker live on the map.
       </p>
     </div>
     <button type="button" id="refresh-all-btn" class="btn btn-secondary btn-sm">Refresh Data</button>
@@ -142,18 +142,34 @@
     <section class="card" id="request-form-card" aria-labelledby="form-heading">
       <h2 class="card-title" id="form-heading">Report Water Shortage</h2>
       <p class="muted mt-0 mb-4">
-        New submissions enter the FIFO intake queue and are scored in the emergency priority heap.
+        Requests are ranked by urgency: days without water, storage left, vulnerable people and waiting time.
       </p>
 
       <div id="form-alert" class="alert hidden" role="status" aria-live="polite"></div>
 
       <form id="shortage-form" novalidate aria-labelledby="form-heading">
         <div class="field">
-          <label for="locality">Locality (Mangaluru Ward) <span aria-hidden="true">*</span></label>
-          <select class="input" id="locality" name="locality" required data-error="err-locality">
-            <option value="">Select a locality...</option>
+          <label for="loc-search">Delivery location <span aria-hidden="true">*</span></label>
+          <div class="map-toolbar">
+            <input class="input" type="search" id="loc-search" placeholder="Search a street, building or landmark"
+                   autocomplete="off" aria-describedby="loc-hint">
+            <button type="button" class="btn btn-secondary btn-sm" id="loc-search-btn">Search</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="loc-gps-btn">Use my location</button>
+          </div>
+          <ul class="map-results hidden" id="loc-results" role="listbox" aria-label="Search results"></ul>
+          <div id="loc-map" class="map map-sm" role="application" aria-label="Map: tap to set the delivery point"></div>
+          <p class="map-hint" id="loc-hint">Tap the map (or drag the pin) to mark exactly where the tanker should stop.</p>
+          <p class="small mb-0" id="loc-selected" aria-live="polite"></p>
+          <div class="field-error" id="err-lat"></div>
+        </div>
+
+        <div class="field">
+          <label for="locality">Locality (ward)</label>
+          <select class="input" id="locality" name="locality" data-error="err-locality">
+            <option value="">Detect from map pin</option>
             {% for loc in localities %}
-              <option value="{{ loc.name }}" {% if user and user.locality == loc.name %}selected{% endif %}>
+              <option value="{{ loc.name }}" data-lat="{{ loc.lat }}" data-lng="{{ loc.lng }}"
+                {% if user and user.locality == loc.name %}selected{% endif %}>
                 {{ loc.name }}{% if loc.ward %} ({{ loc.ward }}){% endif %}
               </option>
             {% endfor %}
@@ -224,7 +240,7 @@
       <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
         <div>
           <h2 class="card-title mb-0" id="active-heading">Active Requests &amp; 5-Step Tracker</h2>
-          <p class="muted mt-0 mb-0">Live status progression across the simulated dispatch pipeline</p>
+          <p class="muted mt-0 mb-0">Live status of each request</p>
         </div>
       </div>
 
@@ -242,7 +258,7 @@
       <div id="active-empty" class="state hidden">
         <div class="state-icon" aria-hidden="true">&#128167;</div>
         <div class="state-title">No active water shortage requests</div>
-        <div class="muted">Use the form on the left to submit a simulated shortage request.</div>
+        <div class="muted">Use the form to report a water shortage.</div>
       </div>
 
       <div id="active-list" class="hidden"></div>
@@ -254,7 +270,7 @@
     <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
       <div>
         <h2 class="card-title mb-0" id="detail-heading">Request Detail &amp; Delivery Route</h2>
-        <p class="muted mt-0 mb-0">Priority ranking, assigned tanker, and simulated road-network route</p>
+        <p class="muted mt-0 mb-0">Priority, assigned tanker and live tanker location</p>
       </div>
     </div>
 

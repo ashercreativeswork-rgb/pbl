@@ -1,100 +1,96 @@
-# AquaPriority — Smart Emergency Water Distribution & Shortage Management System
+# AquaPriority — Emergency Water Tanker Dispatch for Mangaluru
 
-> **Status:** Course-level PBL prototype · Dept. of ICBS, St Joseph Engineering College, Mangaluru  
-> **Stack:** Python Flask + SQLite + vanilla HTML/CSS/JS — **no MySQL, no Node, no map APIs**  
-> **Simulated data only** — not live municipal records
+AquaPriority lets residents report water shortages, ranks them by urgency,
+assigns municipal tankers, routes them over real roads, and lets everyone
+follow the tanker live on a map.
 
----
-
-## What is this?
-
-AquaPriority is a Flask web application that helps a municipal water authority prioritise emergency water-shortage requests, allocate tankers greedily, and route deliveries over a simulated Mangaluru road network.
-
-| Resident portal | Operator portal | Admin dashboard |
+| Resident | Operator (tanker driver, phone-friendly) | Admin (municipality) |
 |---|---|---|
-| Submit shortage requests with vulnerability details | View assigned deliveries with routes | Ranked board (max-heap priority) |
-| Track request status & history | Update delivery status (dispatched → en route → fulfilled) | FIFO intake queue |
-| | Confirm delivery with actual volume | Fleet management (3 tankers) |
-| | | Auto & manual allocation with explicit partial fulfilment |
-| | | Active delivery monitor |
-| | | CSV report export |
-
-<details>
-<summary>📸 Screenshot placeholder</summary>
-<p><em>Insert dashboard screenshot here (admin ranked board + allocation panel).</em></p>
-</details>
+| Report a shortage with an exact map pin (search, GPS or tap) | See assigned deliveries on a map with the truck route | Live city map: requests coloured by priority, tankers, routes |
+| See priority rank and status | One-tap turn-by-turn navigation (Google Maps) | Ranked board (max-heap) and FIFO intake queue |
+| Live tanker position and ETA | Share live GPS while delivering | Auto-allocation (best-fit + nearest tanker) or manual |
+| SMS updates (optional) | Recalculate route from current position | Fleet, operator accounts, locality positions |
+| | Confirm delivered volume | Delivery monitor, audit trail, history search, CSV export |
 
 ---
 
-## Quick start (exact commands)
+## Deploy to Vercel (production)
+
+1. **Push this repo to GitHub.**
+2. **Create the project:** go to [vercel.com/new](https://vercel.com/new) and import the repo.
+   No build settings are needed: `pyproject.toml` points Vercel at `wsgi:app`.
+3. **Add a database:** in the Vercel project, open **Storage → Marketplace → Neon (Postgres)** and connect it.
+   This sets `DATABASE_URL` automatically. Tables are created on first request.
+4. **Set environment variables** (Project → Settings → Environment Variables):
+
+   | Variable | Required? | Value |
+   |---|---|---|
+   | `SECRET_KEY` | **Yes** | 48+ random chars: `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
+   | `DATABASE_URL` | **Yes** | Set by the Neon integration (or paste any Postgres URL) |
+   | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | **Yes** (first deploy) | Your admin login, created on first start |
+   | `ORS_API_KEY` | Strongly recommended | Truck routing, ETA, address search. Free: [openrouteservice.org/dev](https://openrouteservice.org/dev/#/signup) |
+   | `CONTACT_EMAIL` | Recommended | Your email, required by OpenStreetMap's Nominatim usage policy |
+   | `DEPOT_LAT` / `DEPOT_LNG` / `DEPOT_NAME` | Recommended | Where your tankers are based |
+   | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | Optional | SMS alerts to residents |
+   | `MAP_TILE_URL` | Optional | Use a tile provider (e.g. MapTiler) once traffic grows |
+
+   All variables are documented in [`.env.example`](.env.example).
+5. **Deploy.** Sign in with your admin account, then:
+   - add operator (driver) accounts under **Tanker operators**
+   - add tankers with **+ Add tanker** and assign each one an operator
+   - check the locality positions on the **Live map** (use *Correct a location* to move any)
+
+Demo accounts and demo tankers are **never** created in production (`SEED_DEMO_DATA` is off on Vercel).
+
+### API keys: what each one does
+
+| Service | Key needed? | Used for | Without it |
+|---|---|---|---|
+| **OpenStreetMap tiles** | No | Map background | — (fine for low traffic; switch `MAP_TILE_URL` to MapTiler/Stadia for heavy use) |
+| **OpenRouteService** | Free key | Truck-specific optimal route, distance, ETA, address search | Falls back to OSRM, then to a straight-line estimate |
+| **OSRM public server** | No | Car route fallback | Disable with `USE_PUBLIC_OSRM=false` for strict production; it is a fair-use demo server |
+| **Nominatim** | No (needs `CONTACT_EMAIL`) | Address search fallback | — |
+| **Twilio** | Paid account | SMS: tanker assigned / dispatched with ETA / delivered | No SMS; everything else works |
+| **Neon Postgres** | Free tier | The database | App refuses to start in production |
+
+Keys stay on the server: the browser only talks to this app, which calls the map services.
+
+---
+
+## Run locally
 
 ```bash
-# 0. Prerequisites
-#   - Python 3.10+ (tick "Add to PATH" on Windows)
-#   - Git 2.x
-
-# 1. Clone
-git clone https://github.com/deon-joshwa/pbl.git
-cd pbl
-
-# 2. Install (Flask only)
+git clone https://github.com/deon-joshwa/pbl.git && cd pbl
 pip install -r requirements.txt
-
-# 3. Run
-python run.py          # → http://127.0.0.1:5000
-
-# 4. Open the login page and sign in with a demo account (see below)
+python run.py                       # http://127.0.0.1:5000
 ```
 
-**Requirements:** the app needs only `flask` and `pyjwt` to run. The other packages in
-`requirements.txt` (talisman, prometheus, alembic, redis, gunicorn) are optional
-production extras — if any fail to install, the app still starts without them.  
-**Database:** SQLite file `aqua.db` is created & seeded on first run (idempotent).  
-**Data persists** across restarts — the `.gitignore` excludes `aqua.db` so your local data stays local.
+Locally the app uses a SQLite file (`aqua.db`) and creates demo accounts
+(password `demo1234`): `resident-demo`, `operator-demo`, `admin-demo`.
+Copy `.env.example` to `.env` to add your ORS key and test real routing.
+
+Tests: `pip install -r requirements-dev.txt && pytest`. CI runs the full suite on both
+SQLite and Postgres 16 on every push (`.github/workflows/ci.yml`).
 
 ---
 
-## Demo credentials (seeded accounts)
+## How it works
 
-> ⚠️ **These are demo accounts for grading / local testing only.**  
-> Passwords are intentionally weak; do **not** use in production.
+```
+Resident submits (map pin) ─► FIFO intake queue ─► severity + wait time ─► max-heap priority
+                                                                             │
+Admin: Auto-allocate ◄───────────────────────────────────────────────────────┘
+   best-fit tanker (smallest that covers the demand, nearest on ties)
+   ─► road route depot/tanker → pin (OpenRouteService HGV ▸ OSRM ▸ estimate)
+   ─► delivery saved with route line, km, ETA ─► SMS to resident
+Operator: Dispatched ─► phone shares GPS every 15 s ─► En route ─► Confirm volume
+Resident/Admin maps poll every 20 s: tanker position, remaining km, ETA
+Audit trail (linked list) · history search (AVL BST) · CSV report
+```
 
-| Role | Username | Password | Portal |
-|---|---|---|---|
-| **Resident** | `resident-demo` | `demo1234` | `/` (dashboard) |
-| **Operator** | `operator-demo` | `demo1234` | `/operator` |
-| **Admin** | `admin-demo` | `demo1234` | `/admin`, `/algorithms` |
-
-*These match `app/core/seed.py` exactly (hyphens, not underscores).*
-
----
-
-## Features per portal
-
-### Resident (`/`)
-- **Submit request** — locality, household size, required volume, days without supply, storage remaining, vulnerability tier.
-- **Status tracker** — real-time progress: `Requested → Prioritized → Dispatched → En route → Fulfilled`.
-- **History** — all past submissions with delivery details.
-
-### Operator (`/operator`)
-- **Assigned deliveries** — list with route, distance, planned/actual volume.
-- **Status transitions** — `Prioritized → Dispatched → En route → Fulfilled` (invalid transitions rejected 400).
-- **Delivery confirmation** — record actual volume ≤ allocated volume + recipient name.
-
-### Admin (`/admin` + `/algorithms`)
-- **Stats row** — total / pending / active / fulfilled / fleet available / litres delivered.
-- **Ranked request board** — max-heap order with priority scores, status pills, locality, volume, wait.
-- **Intake queue** — FIFO arrival order (fairness visibility).
-- **Fleet management** — 3 tankers (3k/6k/10k L); PATCH status: `available | assigned | maintenance`.
-- **Allocation**
-  - **Auto** — greedy best-fit decreasing via W2's `allocate()` + Dijkstra route (depot → locality, stored on the delivery).
-  - **Manual** — pick request + tanker; explicit partial fulfilment (covered vs pending litres, request marked `partial`).
-- **Delivery monitor** — active + recent deliveries with route, timestamps, progress pills.
-- **Audit trail** — newest events from the append-only linked list (`GET /api/admin/audit`).
-- **CSV export** — `aquapriority-report.csv` with API.md columns; optional `?from=&to=` date filter.
-- **Algorithms page** (`/algorithms`) — all 7 structures, complexities, worked examples, labelled simulated.
-
----
+Priority score = `0.5 × severity + 0.3 × hours waiting + 0.2 × locality population / 1000`.
+Severity (0–10) = days without water (45%), storage left (35%), vulnerability (20%).
+Waiting time is recomputed every time the board is viewed, so older requests climb.
 
 ## DSA table (structure → purpose → complexity)
 
@@ -117,98 +113,26 @@ Run `pytest tests/ -v` (tests use a throwaway database, never your `aqua.db`) to
 
 ---
 
-## Architecture
+## Project structure
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Flask App (app/__init__.py)             │
-│  Blueprints: auth • resident • operator • admin                 │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-        ┌─────────────────────┼─────────────────────┐
-        ▼                     ▼                     ▼
-┌───────────────┐    ┌───────────────┐    ┌───────────────┐
-│   Resident    │    │   Operator    │    │    Admin      │
-│   Portal      │    │   Portal      │    │   Dashboard   │
-└───────┬───────┘    └───────┬───────┘    └───────┬───────┘
-        │                    │                    │
-        └────────────────────┼────────────────────┘
-                             ▼
-              ┌──────────────────────────────┐
-              │     SQLite (aqua.db)         │
-              │  users • localities •        │
-              │  tankers • requests •        │
-              │  deliveries • audit_log      │
-              └──────────────┬───────────────┘
-                             │
-        ┌────────────────────┼────────────────────┐
-        ▼                    ▼                    ▼
-┌───────────────┐  ┌─────────────────┐  ┌─────────────────┐
-│  W2 Algorithms│  │   W1 Auth/DB    │  │   W3 Portals    │
-│  (pure Python)│  │   Helpers       │  │   (templates)   │
-└───────┬───────┘  └─────────────────┘  └─────────────────┘
-        │
-        ├── hash_store.RequestStore      (O(1) lookup)
-        ├── intake_queue.IntakeQueue     (FIFO fairness)
-        ├── priority_heap.PriorityHeap   (max-heap triage)
-        ├── allocation.allocate()        (greedy + partial)
-        ├── road_graph + Dijkstra        (shortest route)
-        ├── audit_list.DeliveryLog       (append-only log)
-        └── history_bst.HistoryBST       (time-indexed history)
+wsgi.py               Vercel / gunicorn entrypoint
+app/__init__.py       app factory, security headers, one-time DB init
+app/config.py         all settings from environment variables
+app/db.py             one DB API over SQLite (local) and Postgres (production)
+app/services/         routing.py · geocoding.py · notify.py (SMS)
+app/routes_*.py       resident · operator · admin · maps/tracking endpoints
+algorithms/           the 7 data structures (pure Python, unit-tested)
+static/js/maps.js     shared Leaflet map helpers
+schema.sql            tables (SQLite syntax, auto-translated for Postgres)
 ```
 
-### Request lifecycle (single source of truth)
+## Notes and limits
 
-```
-requested → prioritized → allocated → dispatched → en_route → fulfilled
-                    ↑              (request-level statuses)
-                    └─ partial (when pending_l > 0)
-```
-
-### Data flow
-
-```
-Submit request
-     │
-     ▼
-FIFO Intake Queue (arrival order)
-     │
-     ▼
-Max Heap (priority score = 0.5*severity + 0.3*wait_hours + 0.2*population/1000)
-     │
-     ▼
-Auto-allocate (greedy best-fit decreasing)
-     │
-     ├── Request: status → allocated / partial
-     ├── Tanker: status → assigned
-     ├── Delivery row: planned_l, allocated_l, route_path, route_km
-     └── Audit log: "allocated" event
-     │
-     ▼
-Operator advances: dispatched → en_route → fulfilled
-     │
-     ├── Delivery: status + timestamps + actual_volume_l
-     ├── Request: status → fulfilled (mirrored)
-     └── Audit log: each transition
-     │
-     ▼
-History BST (timestamp search) → CSV report export
-```
-
----
-
-## Limitations (honest & explicit)
-
-| Limitation | Details |
-|---|---|
-| **Synthetic demand** | All requests, localities, populations, and severity scores are seeded or manually entered for the prototype. No live SCADA / IoT integration. |
-| **No live GPS** | Tanker positions, routes, and ETA are computed via Dijkstra on a **simulated 25-node / 40-edge graph**. Not real navigation. |
-| **Greedy ≠ optimal** | The allocator is best-fit decreasing — fast and transparent, but not globally optimal (bin-packing is NP-hard). One tanker per request per run; run auto-allocate again to cover a partial remainder. |
-| **No payments / SMS** | No billing, no payment gateway, no SMS/WhatsApp notifications. |
-| **Simulated road graph** | The 25-node network covers a subset of Mangaluru wards; distances are approximate. |
-| **Single-threaded dev server** | `run.py` uses Flask's built-in server — not for production. |
-
----
+- **Locality centres are approximate.** Requests use the resident's exact pin; the locality centre is only a fallback. Admins can move them on the map.
+- **Live GPS needs the operator's browser open** (keep the operator page open during a delivery). Browsers only share location over HTTPS, which Vercel provides.
+- **Greedy allocation is not globally optimal** (bin-packing is NP-hard). One tanker per request per run; run auto-allocate again to cover a partial remainder.
+- **Single-trip routing:** each delivery is depot/tanker → one destination. Multi-stop trips (one tanker serving several homes) would use the ORS optimisation API with the same key.
 
 ## Team & credits
 
@@ -227,8 +151,4 @@ History BST (timestamp search) → CSV report export
 
 ## License
 
-Course project — no licence granted for external use.
-
----
-
-*Built for learning. Data is simulated. Not for municipal deployment.*
+Course project, no licence granted for external use.

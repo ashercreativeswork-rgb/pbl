@@ -6,7 +6,7 @@ Uses RS256 for production (keys from env) or HS256 for dev.
 import os
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Optional, Tuple, Dict, Any
 
@@ -14,8 +14,6 @@ import jwt
 from flask import current_app, request, jsonify, g
 from werkzeug.security import check_password_hash, generate_password_hash
 
-# Token blacklist (in-memory; use Redis in production)
-_revoked_tokens: set[str] = set()
 
 
 def _get_secret() -> str:
@@ -33,7 +31,7 @@ def create_access_token(user_id: int, role: str, expires_delta: Optional[timedel
     expires = expires_delta or timedelta(
         seconds=current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", 900)
     )
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "role": role,
@@ -50,7 +48,7 @@ def create_refresh_token(user_id: int, expires_delta: Optional[timedelta] = None
     expires = expires_delta or timedelta(
         seconds=current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES", 604800)
     )
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "type": "refresh",
@@ -70,7 +68,10 @@ def verify_token(token: str) -> Optional[Dict[str, Any]]:
     """Verify token validity and check revocation."""
     try:
         payload = decode_token(token)
-        if payload.get("jti") in _revoked_tokens:
+        from app import get_db
+
+        if get_db().execute("SELECT 1 FROM revoked_tokens WHERE jti = ?",
+                            (payload.get("jti"),)).fetchone():
             return None
         return payload
     except jwt.ExpiredSignatureError:
@@ -81,7 +82,12 @@ def verify_token(token: str) -> Optional[Dict[str, Any]]:
 
 def revoke_token(jti: str) -> None:
     """Add token JTI to revocation list."""
-    _revoked_tokens.add(jti)
+    from app import get_db
+
+    db = get_db()
+    db.execute("INSERT INTO revoked_tokens (jti) VALUES (?) "
+               "ON CONFLICT (jti) DO NOTHING", (jti,))
+    db.commit()
 
 
 def get_token_from_header() -> Optional[str]:

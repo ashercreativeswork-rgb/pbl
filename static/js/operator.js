@@ -109,44 +109,108 @@
 
   // ---------- Route & transition rendering ----------
   function renderRoutePanel(d) {
-    const nodes = Array.isArray(d.route_steps) && d.route_steps.length
-      ? d.route_steps
-      : String(d.route_path || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-
-    if (!nodes.length) {
-      return `
-        <div class="route-panel">
-          <strong style="font-size:13px;">Suggested Route (Simulated)</strong>
-          <div class="muted small mt-0">No route path recorded for this assignment yet.</div>
+    const active = d.status !== "fulfilled";
+    const hasDest = d.dest_lat != null && d.dest_lng != null;
+    const sharing = sharers[d.id] && sharers[d.id].active;
+    const dist = d.route_distance_km != null
+      ? `<span class="badge badge-blue">${escapeHtml(d.route_distance_km)} km${d.route_duration_min != null ? ` · ~${Math.round(d.route_duration_min)} min` : ""}</span>`
+      : "";
+    const actions = active && hasDest ? `
+        <div class="row" style="gap:var(--space-2);margin-top:var(--space-2);">
+          <a class="btn btn-primary btn-sm" target="_blank" rel="noopener"
+             href="${AquaMaps.navUrl(d.dest_lat, d.dest_lng)}">Start navigation</a>
+          <button type="button" class="btn btn-secondary btn-sm op-share-btn ${sharing ? "share-on" : ""}"
+                  data-id="${escapeHtml(d.id)}">${sharing ? "Sharing live location ✓" : "Share live location"}</button>
+          <button type="button" class="btn btn-secondary btn-sm op-reroute-btn" data-id="${escapeHtml(d.id)}">Recalculate route</button>
+          ${d.recipient_phone ? `<a class="btn btn-ghost btn-sm" href="tel:${escapeHtml(d.recipient_phone)}">Call resident</a>` : ""}
         </div>
-      `;
-    }
-
-    const chips = nodes
-      .map((node, idx) => {
-        const cls =
-          idx === 0 || idx === nodes.length - 1 ? "route-node is-endpoint" : "route-node";
-        return `<span class="${cls}">${escapeHtml(node)}</span>`;
-      })
-      .join(`<span class="route-arrow" aria-hidden="true">→</span>`);
-
-    const distBadge =
-      d.route_distance_km !== null && d.route_distance_km !== undefined
-        ? `<span class="badge badge-blue">${escapeHtml(d.route_distance_km)} km</span>`
-        : "";
-
+        <div class="small muted" id="op-progress-${escapeHtml(d.id)}" aria-live="polite" style="margin-top:6px;"></div>` : "";
     return `
       <div class="route-panel">
         <div class="row" style="justify-content:space-between;">
-          <strong style="font-size:13px;">Suggested Route (Simulated Road Network — Not Live GPS)</strong>
-          ${distBadge}
+          <strong style="font-size:13px;">Route to ${escapeHtml(d.address || d.locality)}</strong>
+          ${dist}
         </div>
-        <div class="route-steps">${chips}</div>
+        ${d.route_provider ? `<div class="provider-note">Routing: ${escapeHtml(d.route_provider)}</div>` : ""}
+        ${active && hasDest ? `<div class="map map-sm" id="op-map-${escapeHtml(d.id)}" style="margin-top:var(--space-2);"></div>` : ""}
+        ${actions}
       </div>
     `;
+  }
+
+  // ---------- Maps & live location ----------
+  const sharers = {};   // deliveryId -> AquaMaps.gpsSharer (survives re-render)
+  const maps = {};      // deliveryId -> {map, tanker}
+
+  function initCardMaps() {
+    if (!window.AquaMaps || !AquaMaps.available) return;
+    Object.keys(maps).forEach((id) => { try { maps[id].map.remove(); } catch (e) { /* gone */ } delete maps[id]; });
+    allDeliveries.forEach((d) => {
+      const el = $(`op-map-${d.id}`);
+      if (!el) return;
+      const map = AquaMaps.createMap(el);
+      AquaMaps.depotMarker(map);
+      const fitList = [];
+      const line = AquaMaps.drawRoute(map, d.route_geometry,
+        { estimate: (d.route_provider || "").startsWith("estimate") });
+      if (line) fitList.push(line);
+      const dest = L.marker([d.dest_lat, d.dest_lng], { icon: AquaMaps.destIcon() })
+        .bindPopup(escapeHtml(d.address || d.locality)).addTo(map);
+      fitList.push(dest);
+      let tanker = null;
+      if (d.tanker_lat != null) {
+        tanker = L.marker([d.tanker_lat, d.tanker_lng], { icon: AquaMaps.tankerIcon("T", true) }).addTo(map);
+        fitList.push(tanker);
+      }
+      AquaMaps.fit(map, fitList);
+      maps[d.id] = { map, tanker, line };
+    });
+  }
+
+  function onPosition(id, pos, progress) {
+    const m = maps[id];
+    if (m) {
+      if (!m.tanker) m.tanker = L.marker([pos.lat, pos.lng], { icon: AquaMaps.tankerIcon("T", true) }).addTo(m.map);
+      else m.tanker.setLatLng([pos.lat, pos.lng]);
+    }
+    const el = $(`op-progress-${id}`);
+    if (el && progress && progress.remaining_km != null) {
+      el.textContent = `${progress.remaining_km} km to destination` +
+        (progress.eta_min != null ? ` · ETA ~${Math.max(1, Math.round(progress.eta_min))} min` : "");
+    }
+  }
+
+  function startSharing(id) {
+    if (sharers[id] && sharers[id].active) return;
+    const s = AquaMaps.gpsSharer(id, (pos, r) => onPosition(id, pos, r), (err) => {
+      showGlobalAlert("Location sharing problem: " + (err.message || err), "error");
+    });
+    if (s.start()) sharers[id] = s;
+  }
+
+  function stopSharing(id) {
+    if (sharers[id]) { sharers[id].stop(); delete sharers[id]; }
+  }
+
+  async function reroute(id, btn) {
+    btn.disabled = true;
+    const original = btn.textContent;
+    btn.textContent = "Recalculating...";
+    const go = async (body) => {
+      try {
+        await AquaMaps.getJSON(`/api/deliveries/${id}/reroute`, { method: "POST", body: JSON.stringify(body || {}) });
+        showGlobalAlert(`Route for delivery #${id} recalculated from your position.`, "success");
+        await loadDeliveries();
+      } catch (e) {
+        showGlobalAlert(e.message, "error");
+        btn.disabled = false; btn.textContent = original;
+      }
+    };
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (p) => go({ lat: p.coords.latitude, lng: p.coords.longitude }),
+        () => go({}), { enableHighAccuracy: true, timeout: 10000 });
+    } else go({});
   }
 
   function transitionControlModel(status, confirmedBy) {
@@ -361,6 +425,7 @@
       container.innerHTML = filtered.map(renderDeliveryCard).join("");
       wireCardActions(container);
       setVisibleSection("deliveries", "list");
+      initCardMaps();
     }
 
     renderSummaryTable(filtered);
@@ -403,6 +468,21 @@
   }
 
   function wireCardActions(container) {
+    container.querySelectorAll(".op-share-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = Number.parseInt(btn.dataset.id, 10);
+        if (sharers[id] && sharers[id].active) {
+          stopSharing(id);
+          btn.classList.remove("share-on"); btn.textContent = "Share live location";
+        } else {
+          startSharing(id);
+          btn.classList.add("share-on"); btn.textContent = "Sharing live location ✓";
+        }
+      });
+    });
+    container.querySelectorAll(".op-reroute-btn").forEach((btn) => {
+      btn.addEventListener("click", () => reroute(Number.parseInt(btn.dataset.id, 10), btn));
+    });
     container.querySelectorAll(".op-stage-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = Number.parseInt(btn.dataset.id, 10);
@@ -503,6 +583,7 @@
             `Delivery #${id} confirmed fulfilled (${formatNumber(data.delivery.actual_volume_l)} L by ${data.delivery.confirmed_by}).`,
             "success"
           );
+          stopSharing(id);
           await loadDeliveries();
         } catch (err) {
           showGlobalAlert(
@@ -544,6 +625,8 @@
         `Delivery #${deliveryId} updated to ${statusLabel(data.delivery.status)}.`,
         "success"
       );
+      if (targetStatus === "dispatched") startSharing(deliveryId);
+      if (targetStatus === "fulfilled") stopSharing(deliveryId);
       await loadDeliveries();
     } catch (err) {
       showGlobalAlert(

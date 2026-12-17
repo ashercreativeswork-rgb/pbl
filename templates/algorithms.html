@@ -211,10 +211,14 @@
            the shortest path from the depot to any locality. Equal-
            distance ties break by lexicographically smallest path.</p>
         <h3>Where used</h3>
-        <p><code>algorithms.road_graph.shortest_path()</code> — invoked
-           for every allocation to compute <code>route_path</code> and
-           <code>route_distance_km</code> stored on the delivery record.
-           <em>Never presented as live GPS data.</em></p>
+        <p><code>algorithms.road_graph.shortest_path()</code> is the
+           classroom implementation, demonstrated here on a small 25-node
+           network. In the live system, tanker routes come from routing
+           engines that run sped-up variants of the same algorithm over the
+           real OpenStreetMap road graph of Mangaluru: OpenRouteService
+           (truck profile, respecting weight and height limits) or OSRM.
+           Both use precomputed shortcuts (contraction hierarchies) so a
+           city-wide Dijkstra answers in milliseconds.</p>
         <h3>Why it fits</h3>
         <p>Dijkstra gives O((V+E) log V) single-source shortest paths
            with non-negative weights — exactly the road-distance model.

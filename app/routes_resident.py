@@ -6,14 +6,17 @@ Implements API.md §Resident portal:
   - POST /api/requests        Submit shortage request (validated, queued, heap-ranked)
   - GET  /api/requests/<id>   Request detail + rank + deliveries (owner or admin only)
 """
+import json
 from functools import wraps
-from flask import Blueprint, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, g, jsonify, redirect, render_template, request, session, url_for
 
 from app import get_db
 from algorithms.intake_queue import IntakeQueue
 from algorithms.priority_heap import PriorityHeap, priority_score
 from algorithms.hash_store import RequestStore
-from app.core.dsa import get_request_store, log_event, refresh_priorities
+from app.core.dsa import get_request_store, refresh_priorities
+from app.services.routing import haversine_km
+from app.core.rate_limit import rate_limit
 
 try:
     from app.auth import login_required, role_required
@@ -195,6 +198,9 @@ def _serialize_request(row, rank=None) -> dict:
         "priority_score": float(row["priority_score"]) if row["priority_score"] is not None else None,
         "status": row["status"],
         "created_at": row["created_at"],
+        "lat": row["lat"],
+        "lng": row["lng"],
+        "address": row["address"],
     }
     if rank is not None or row["status"] == "fulfilled":
         data["rank"] = rank
@@ -223,6 +229,8 @@ def _serialize_delivery(row) -> dict:
         "en_route_at": row["en_route_at"],
         "delivered_at": row["delivered_at"],
         "driver_name": row["driver_name"],
+        "route_duration_min": row["route_duration_min"],
+        "route_provider": row["route_provider"],
     }
 
 
@@ -275,7 +283,7 @@ def dashboard():
     """Render the Resident Shortage & Tracking Dashboard."""
     db = get_db()
     locality_rows = db.execute(
-        "SELECT id, name, ward, population FROM localities ORDER BY name ASC"
+        "SELECT id, name, ward, population, lat, lng FROM localities ORDER BY name ASC"
     ).fetchall()
     localities = [dict(r) for r in locality_rows]
     if not localities:
@@ -318,6 +326,7 @@ def my_requests():
 @resident_bp.route("/api/requests", methods=["POST"])
 @login_required
 @role_required("resident")
+@rate_limit(config_name="submit")
 def create_request():
     """Validate and submit a new water shortage request, queue it, and rank it."""
     payload = request.get_json(silent=True)
@@ -328,17 +337,40 @@ def create_request():
 
     db = get_db()
 
-    # 1. Locality validation against seeded localities
-    locality_name = str(payload.get("locality") or "").strip()
-    if not locality_name:
-        return jsonify({"error": "Please select a locality.", "field": "locality"}), 400
+    # 1. Location: exact map pin (lat/lng) and/or a locality name.
+    lat = lng = None
+    if payload.get("lat") not in (None, "") or payload.get("lng") not in (None, ""):
+        try:
+            lat, lng = float(payload.get("lat")), float(payload.get("lng"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Location must be valid coordinates.", "field": "lat"}), 400
+        cfg = current_app.config
+        center = (cfg["MAP_CENTER_LAT"], cfg["MAP_CENTER_LNG"])
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180) or \
+                haversine_km(center, (lat, lng)) > cfg["SERVICE_RADIUS_KM"]:
+            return jsonify({"error": "That location is outside our service area.",
+                            "field": "lat"}), 400
+    address = str(payload.get("address") or "").strip()[:300] or None
 
-    loc_row = db.execute(
-        "SELECT id, name, population, severity FROM localities WHERE LOWER(name) = LOWER(?)",
-        (locality_name,),
-    ).fetchone()
-    if loc_row is None:
-        return jsonify({"error": "Locality must be one of the seeded Mangaluru localities.", "field": "locality"}), 400
+    locality_name = str(payload.get("locality") or "").strip()
+    if locality_name:
+        loc_row = db.execute(
+            "SELECT id, name, population, severity, lat, lng FROM localities "
+            "WHERE LOWER(name) = LOWER(?)", (locality_name,)).fetchone()
+        if loc_row is None:
+            return jsonify({"error": "Locality must be one of the listed localities.",
+                            "field": "locality"}), 400
+    elif lat is not None:
+        # No locality picked: use the nearest locality centre to the pin.
+        candidates = db.execute(
+            "SELECT id, name, population, severity, lat, lng FROM localities "
+            "WHERE lat IS NOT NULL").fetchall()
+        if not candidates:
+            return jsonify({"error": "Please select a locality.", "field": "locality"}), 400
+        loc_row = min(candidates, key=lambda c: haversine_km((c["lat"], c["lng"]), (lat, lng)))
+    else:
+        return jsonify({"error": "Pick your location on the map or select a locality.",
+                        "field": "locality"}), 400
 
     # 2. Numeric validations per API.md
     household_size, err = _parse_int_field(payload, "household_size", 1, 500, "Household size")
@@ -378,14 +410,14 @@ def create_request():
     population_served = int(loc_row["population"])
 
     # Insert initial 'requested' state
-    cursor = db.execute(
+    req_id = db.insert(
         """
         INSERT INTO requests (
             user_id, locality_id, household_size, required_volume_l,
             days_without_supply, storage_remaining_l, vulnerability,
-            severity, wait_hours, population_served, status
+            severity, wait_hours, population_served, status, lat, lng, address
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested')
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?)
         """,
         (
             user_id,
@@ -398,9 +430,11 @@ def create_request():
             severity,
             wait_hours,
             population_served,
+            lat,
+            lng,
+            address,
         ),
     )
-    req_id = cursor.lastrowid
 
     algo_payload = {
         "id": req_id,
@@ -442,16 +476,13 @@ def create_request():
     )
 
     detail = f"Submitted for {loc_row['name']} ({required_volume_l} L, score {score})"
-    audit_cur = db.execute(
+    db.execute(
         """
         INSERT INTO audit_log (request_id, event, detail)
         VALUES (?, 'submitted', ?)
         """,
         (req_id, detail),
     )
-    audit_row = db.execute("SELECT * FROM audit_log WHERE id = ?", (audit_cur.lastrowid,)).fetchone()
-    if audit_row is not None:
-        log_event(dict(audit_row))
 
     db.commit()
 
