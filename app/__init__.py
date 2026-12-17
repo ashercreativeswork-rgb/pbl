@@ -39,7 +39,17 @@ _ADDED_COLUMNS = [
     ("deliveries", "route_duration_min", "REAL"),
     ("deliveries", "route_geometry", "TEXT"),
     ("deliveries", "route_provider", "TEXT"),
+    ("deliveries", "cancel_reason", "TEXT"),
 ]
+
+# Status CHECK constraints widened since the first release (Postgres can
+# replace them in place; SQLite cannot, so old local files keep the old
+# rule and cancelling there reports how to recreate the file).
+_STATUS_CHECKS = {
+    "requests": ("requested", "prioritized", "allocated", "dispatched",
+                 "en_route", "fulfilled", "partial", "cancelled"),
+    "deliveries": ("prioritized", "dispatched", "en_route", "fulfilled", "cancelled"),
+}
 
 _init_lock = threading.Lock()
 _initialised: set[str] = set()
@@ -77,6 +87,12 @@ def init_db(db: Database) -> None:
             if db.is_postgres:
                 sql_type = sql_type.replace("REAL", "DOUBLE PRECISION")
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
+    if db.is_postgres:
+        for table, values in _STATUS_CHECKS.items():
+            allowed = ", ".join(f"'{v}'" for v in values)
+            db.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_status_check")
+            db.execute(f"ALTER TABLE {table} ADD CONSTRAINT {table}_status_check "
+                       f"CHECK (status IN ({allowed}))")
     db.commit()
 
 

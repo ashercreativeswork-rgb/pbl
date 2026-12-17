@@ -1,0 +1,9 @@
+{
+  "name": "AquaPriority — Emergency water",
+  "short_name": "AquaPriority",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#edf2f4",
+  "theme_color": "#0b2538",
+  "icons": [{ "src": "/static/img/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

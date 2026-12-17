@@ -14,16 +14,29 @@ const ALLOCATABLE = ["requested", "prioritized", "partial"];
 const PILL_CLASS = {
   requested: "status-requested",
   prioritized: "status-prioritized",
-  allocated: "status-prioritized",
+  allocated: "status-allocated",
   partial: "status-partial",
   dispatched: "status-dispatched",
   en_route: "status-en_route",
   fulfilled: "status-fulfilled",
+  cancelled: "status-cancelled",
+  submitted: "status-requested",
+  rerouted: "status-prioritized",
+  available: "status-fulfilled",
+  assigned: "status-dispatched",
+  maintenance: "status-cancelled",
 };
 const PILL_LABEL = {
-  allocated: "Allocated",
-  partial: "Partial",
-  en_route: "En route",
+  requested: "Received",
+  prioritized: "Waiting",
+  allocated: "Tanker assigned",
+  partial: "Partly covered",
+  dispatched: "Tanker left",
+  en_route: "On the way",
+  fulfilled: "Delivered",
+  cancelled: "Cancelled",
+  submitted: "Submitted",
+  rerouted: "Rerouted",
 };
 
 function esc(value) {
@@ -34,9 +47,9 @@ function esc(value) {
     .replaceAll('"', "&quot;");
 }
 
-function pill(status) {
+function pill(status, kind) {
   const cls = PILL_CLASS[status] || "status-requested";
-  const label = PILL_LABEL[status] ||
+  const label = (kind === "delivery" && status === "prioritized" ? "Ready to go" : PILL_LABEL[status]) ||
     String(status || "unknown").replaceAll("_", " ");
   return `<span class="status-pill ${cls}">${esc(label)}</span>`;
 }
@@ -46,8 +59,14 @@ function litres(value) {
   return Number(value).toLocaleString("en-IN") + " L";
 }
 
+/* Stored times are UTC "YYYY-MM-DD HH:MM:SS"; show them in local time. */
 function when(value) {
-  return value ? esc(value) : "—";
+  if (!value) return "—";
+  const d = new Date(String(value).replace(" ", "T") + "Z");
+  if (Number.isNaN(d.getTime())) return esc(value);
+  const today = new Date().toDateString() === d.toDateString();
+  const time = d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  return `<span title="${esc(value)} UTC" style="white-space:nowrap">${today ? "Today" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}, ${time}</span>`;
 }
 
 /** Toggle a section between loading / empty / error / data states. */
@@ -142,22 +161,24 @@ async function loadBoard() {
   try {
     const data = await getJSON("/api/admin/requests");
     boardRows = data.requests || [];
-    if (!boardRows.length) {
-      setState("board", "empty", "No requests yet",
-        "Resident submissions appear here, ranked by priority score.");
+    const showClosed = $("board-closed") && $("board-closed").checked;
+    const visible = boardRows.filter((r) => showClosed || !["fulfilled", "cancelled"].includes(r.status));
+    if (!visible.length) {
+      setState("board", "empty", boardRows.length ? "Nobody is waiting" : "No requests yet",
+        boardRows.length ? "Every request has been served or cancelled."
+          : "New requests from residents appear here, most urgent first.");
       refreshManualOptions();
       return;
     }
-    $("board-body").innerHTML = boardRows.map((r, i) => `
+    $("board-body").innerHTML = visible.map((r, i) => `
       <tr>
         <td>${i + 1}</td>
         <td class="mono">#${r.id}</td>
-        <td>${esc(r.locality)}</td>
-        <td>${litres(r.required_volume_l)}</td>
-        <td>${Number(r.wait_hours).toFixed(1)} h</td>
+        <td>${esc(r.locality)}${r.address ? `<div class="small muted">${esc(r.address)}</div>` : ""}</td>
+        <td>${litres(r.required_volume_l)}<div class="small muted">${esc(r.vulnerability)}</div></td>
+        <td>${Number(r.wait_hours) < 1 ? "under 1 h" : Number(r.wait_hours).toFixed(1) + " h"}</td>
         <td>${Number(r.severity).toFixed(1)}</td>
-        <td><strong>${r.priority_score == null
-          ? "—" : Number(r.priority_score).toFixed(2)}</strong></td>
+        <td>${AquaMaps.gauge(r.priority_score == null ? null : Number(r.priority_score).toFixed(1))}</td>
         <td>${pill(r.status)}</td>
         <td>${ALLOCATABLE.includes(r.status)
           ? `<button class="btn btn-secondary btn-sm" type="button"
@@ -360,15 +381,27 @@ async function loadDeliveries() {
         <td>${litres(d.planned_volume_l)}</td>
         <td>${litres(d.allocated_volume_l)}${d.partial
           ? ' <span class="badge badge-yellow">partial</span>' : ""}</td>
-        <td class="small mono">${d.route_path
-          ? esc(d.route_path) + (d.route_distance_km != null
-            ? ` · ${Number(d.route_distance_km).toFixed(1)} km` : "")
+        <td class="small">${d.route_distance_km != null
+          ? `${Number(d.route_distance_km).toFixed(1)} km${d.route_duration_min != null ? `, ~${Math.round(d.route_duration_min)} min` : ""}<div class="muted">to ${esc(d.locality || "")}</div>`
           : "—"}</td>
-        <td>${pill(d.status)}</td>
+        <td>${pill(d.status, "delivery")}</td>
         <td class="small">${when(d.assigned_at)}</td>
         <td class="small">${when(d.delivered_at)}</td>
+        <td>${["prioritized", "dispatched", "en_route"].includes(d.status)
+          ? `<button class="btn btn-danger btn-sm" type="button" data-cancel="${d.id}">Cancel</button>` : ""}</td>
       </tr>`).join("");
     showTable("deliveries");
+    $("deliveries-body").querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", async () => {
+      const reason = window.prompt(`Why cancel delivery #${b.dataset.cancel}? (e.g. tanker breakdown)`);
+      if (!reason) return;
+      b.disabled = true;
+      try {
+        await getJSON(`/api/admin/deliveries/${b.dataset.cancel}/cancel`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }) });
+        showAlert("page-alert", "success", `Delivery #${b.dataset.cancel} cancelled. The tanker is free and the request is back in the queue.`);
+        await Promise.all([loadStats(), loadBoard(), loadQueue(), loadFleet(), loadDeliveries(), loadAudit(), loadMap()]);
+      } catch (err) { showAlert("page-alert", "error", err.message); b.disabled = false; }
+    }));
   } catch (err) {
     setState("deliveries", "error", "Couldn't load deliveries",
       err.message, loadDeliveries);
@@ -678,8 +711,9 @@ async function loadMap() {
   fitList.push([d.lat, d.lng]);
   mapData.localities.forEach((l) => {
     if (l.lat == null) return;
-    L.circle([l.lat, l.lng], { radius: 350, color: "#90a4ae", weight: 1, fillOpacity: 0.05 })
-      .bindTooltip(esc(l.name)).addTo(mapLayer);
+    L.circleMarker([l.lat, l.lng], { radius: 3, color: "#5b7182", weight: 1, fillColor: "#fff", fillOpacity: 1 })
+      .bindTooltip(esc(l.name), { permanent: true, direction: "right", className: "loc-label", offset: [4, 0] })
+      .addTo(mapLayer);
   });
   mapData.deliveries.forEach((del) => {
     const line = AquaMaps.drawRoute(mapLayer, del.route_geometry, { weight: 4,
@@ -753,6 +787,19 @@ document.addEventListener("DOMContentLoaded", () => {
   wireAddTankerControls();
   $("btn-csv").addEventListener("click", exportCsv);
   $("op-form").addEventListener("submit", createOperator);
+  $("board-closed").addEventListener("change", loadBoard);
+  $("btn-auto-top").addEventListener("click", () => $("btn-auto").click());
+  // Highlight the section in view in the rail.
+  const railLinks = [...document.querySelectorAll(".rail a")];
+  if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (!e.isIntersecting) return;
+        railLinks.forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#" + e.target.id));
+      });
+    }, { rootMargin: "-90px 0px -60% 0px" });
+    railLinks.forEach((a) => { const t = document.querySelector(a.getAttribute("href")); if (t) io.observe(t); });
+  }
   $("move-target").addEventListener("change", () => {
     $("move-hint").textContent = $("move-target").value ? "Now click the correct spot on the map." : "";
   });

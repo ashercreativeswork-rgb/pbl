@@ -166,22 +166,28 @@ def _record_audit(db, request_id: int, delivery_id: int, event: str, detail: str
 
 
 def _finalize_delivery_side_effects(db, delivery_row) -> None:
-    """Release tanker and update parent request status when a delivery is fulfilled."""
+    """Release the tanker and set the parent request's status after a delivery
+    is fulfilled: fulfilled only when every live delivery is done and the
+    demand is covered; still moving if another tanker is on the way."""
     db.execute(
         "UPDATE tankers SET status = 'available' WHERE id = ?",
         (delivery_row["tanker_id"],),
     )
-    totals = db.execute(
-        """
-        SELECT COALESCE(SUM(allocated_volume_l), 0) AS total_allocated
-        FROM deliveries
-        WHERE request_id = ?
-        """,
+    rows = db.execute(
+        "SELECT status, allocated_volume_l FROM deliveries "
+        "WHERE request_id = ? AND status != 'cancelled'",
         (delivery_row["request_id"],),
-    ).fetchone()
-    total_allocated = int(totals["total_allocated"]) if totals else 0
+    ).fetchall()
+    total_allocated = sum(int(r["allocated_volume_l"]) for r in rows)
+    open_statuses = {r["status"] for r in rows} - {"fulfilled"}
     required = int(delivery_row["required_volume_l"])
-    next_req_status = "fulfilled" if total_allocated >= required else "partial"
+    if open_statuses:
+        for candidate in ("en_route", "dispatched", "prioritized"):
+            if candidate in open_statuses:
+                next_req_status = "allocated" if candidate == "prioritized" else candidate
+                break
+    else:
+        next_req_status = "fulfilled" if total_allocated >= required else "partial"
     db.execute(
         "UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?",
         (next_req_status, delivery_row["request_id"]),
@@ -224,8 +230,8 @@ def assigned_deliveries():
         JOIN requests r ON r.id = d.request_id
         JOIN localities l ON l.id = r.locality_id
         JOIN users u ON u.id = r.user_id
-        WHERE d.operator_id = ?
-           OR (d.operator_id IS NULL AND (t.operator_id = ? OR t.operator_id IS NULL))
+        WHERE d.status != 'cancelled' AND (d.operator_id = ?
+           OR (d.operator_id IS NULL AND (t.operator_id = ? OR t.operator_id IS NULL)))
         ORDER BY
             CASE d.status
                 WHEN 'en_route' THEN 1

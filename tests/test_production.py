@@ -262,3 +262,50 @@ def test_postgres_translation():
                             "AUTOINCREMENT, v REAL, t TEXT DEFAULT (datetime('now')));")
     assert "SERIAL PRIMARY KEY" in schema and "DOUBLE PRECISION" in schema
     assert "PRAGMA" not in schema and "datetime(" not in schema
+
+
+# ---------------------------------------------------------------- cancellations & races
+def test_admin_cancel_delivery_requeues_request():
+    _, c = _client()
+    _login(c, "resident-demo")
+    req = _submit(c, locality="Kadri")
+    _login(c, "admin-demo")
+    a = c.post("/api/admin/allocate", json={"mode": "auto"}).get_json()["allocations"][0]
+    assert c.post(f"/api/admin/deliveries/{a['delivery_id']}/cancel", json={"reason": "x"}).status_code == 400
+    r = c.post(f"/api/admin/deliveries/{a['delivery_id']}/cancel", json={"reason": "Tanker breakdown"})
+    assert r.status_code == 200
+    board = {x["id"]: x for x in c.get("/api/admin/requests").get_json()["requests"]}
+    assert board[req["id"]]["status"] == "prioritized"
+    fleet = {t["id"]: t for t in c.get("/api/admin/fleet").get_json()["tankers"]}
+    assert fleet[a["tanker_id"]]["status"] == "available"
+    # can be allocated again, and the cancelled litres don't count as covered
+    again = c.post("/api/admin/allocate", json={"mode": "auto"}).get_json()["allocations"]
+    assert again and again[0]["request_id"] == req["id"] and again[0]["allocated_l"] == 3000
+
+
+def test_resident_can_withdraw_waiting_request_only():
+    _, c = _client()
+    _login(c, "resident-demo")
+    r1 = _submit(c, locality="Kadri")
+    r2 = _submit(c, locality="Urwa")
+    assert c.post(f"/api/requests/{r1['id']}/cancel").status_code == 200
+    _login(c, "admin-demo")
+    c.post("/api/admin/allocate", json={"mode": "auto"})
+    _login(c, "resident-demo")
+    assert c.post(f"/api/requests/{r2['id']}/cancel").status_code == 409
+    mine = {x["id"]: x for x in c.get("/api/requests/mine").get_json()["requests"]}
+    assert mine[r1["id"]]["status"] == "cancelled"
+
+
+def test_tanker_claimed_twice_is_skipped():
+    from app.routes_admin import _persist_allocations
+    app, c = _client()
+    _login(c, "resident-demo")
+    a, b = _submit(c, locality="Kadri"), _submit(c, locality="Urwa")
+    with app.test_request_context():
+        from app import get_db
+        t = get_db().execute("SELECT id FROM tankers ORDER BY id LIMIT 1").fetchone()["id"]
+        res, _ = _persist_allocations([
+            {"request_id": a["id"], "tanker_id": t, "planned_l": 3000, "allocated_l": 3000, "pending_l": 0},
+            {"request_id": b["id"], "tanker_id": t, "planned_l": 3000, "allocated_l": 3000, "pending_l": 0}])
+    assert [r["request_id"] for r in res] == [a["id"]]

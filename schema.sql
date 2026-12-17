@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS requests (
     status              TEXT    NOT NULL DEFAULT 'requested'
                           CHECK (status IN
                                  ('requested', 'prioritized', 'allocated',
-                                  'dispatched', 'en_route', 'fulfilled', 'partial')),
+                                  'dispatched', 'en_route', 'fulfilled', 'partial',
+                                  'cancelled')),
     lat                 REAL,
     lng                 REAL,
     address             TEXT,
@@ -85,8 +86,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
     allocated_volume_l INTEGER NOT NULL,
     status             TEXT    NOT NULL DEFAULT 'prioritized'
                          CHECK (status IN
-                                ('prioritized', 'dispatched', 'en_route', 'fulfilled')),
+                                ('prioritized', 'dispatched', 'en_route', 'fulfilled',
+                                 'cancelled')),
     route_path         TEXT,
+    cancel_reason      TEXT,
     route_distance_km  REAL,
     route_duration_min REAL,
     route_geometry     TEXT,

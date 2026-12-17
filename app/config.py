@@ -81,7 +81,7 @@ def load(app) -> None:
             "MAP_TILE_ATTRIBUTION",
             '&copy; <a href="https://www.openstreetmap.org/copyright">'
             "OpenStreetMap</a> contributors"),
-        DEPOT_NAME=os.environ.get("DEPOT_NAME", "MCC depot (Lalbagh)"),
+        DEPOT_NAME=os.environ.get("DEPOT_NAME", "Central depot"),
         DEPOT_LAT=_float("DEPOT_LAT", 12.8869),
         DEPOT_LNG=_float("DEPOT_LNG", 74.8418),
         MAP_CENTER_LAT=_float("MAP_CENTER_LAT", 12.8700),

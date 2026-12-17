@@ -55,6 +55,15 @@ Demo accounts and demo tankers are **never** created in production (`SEED_DEMO_D
 
 Keys stay on the server: the browser only talks to this app, which calls the map services.
 
+### Check every service with your real keys
+
+```bash
+python scripts/smoke_test.py                                  # Postgres, ORS, OSRM, Nominatim, tiles, Twilio
+python scripts/smoke_test.py https://your-app.vercel.app      # + the deployed site (HTTPS headers, DB, no demo logins)
+SMOKE_SMS_TO=+9198xxxxxxxx python scripts/smoke_test.py       # + send one real test SMS
+```
+Each line prints PASS, FAIL (with the reason) or SKIP (key not set).
+
 ---
 
 ## Run locally

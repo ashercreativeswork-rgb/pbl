@@ -241,7 +241,7 @@ def _compute_active_ranks(db) -> dict[int, int]:
         """
         SELECT r.id, r.severity, r.wait_hours, r.population_served, r.priority_score
         FROM requests r
-        WHERE r.status != 'fulfilled'
+        WHERE r.status NOT IN ('fulfilled', 'cancelled')
         """
     ).fetchall()
 
@@ -277,10 +277,16 @@ def _compute_active_ranks(db) -> dict[int, int]:
 
 
 @resident_bp.route("/")
-@login_required
-@role_required("resident")
 def dashboard():
-    """Render the Resident Shortage & Tracking Dashboard."""
+    """Public landing page for visitors; residents get their dashboard and
+    staff are sent to their own portal."""
+    user = getattr(g, "user", None)
+    if user is None:
+        return render_template("landing.html")
+    if user["role"] == "operator":
+        return redirect(url_for("operator.dashboard"))
+    if user["role"] == "admin":
+        return redirect(url_for("admin.dashboard"))
     db = get_db()
     locality_rows = db.execute(
         "SELECT id, name, ward, population, lat, lng FROM localities ORDER BY name ASC"
@@ -560,3 +566,32 @@ def request_detail(req_id: int):
         ),
         200,
     )
+
+
+@resident_bp.route("/api/requests/<int:req_id>/cancel", methods=["POST"])
+@login_required
+@role_required("resident")
+def cancel_request(req_id: int):
+    """Withdraw a request that no tanker has been sent for yet."""
+    db = get_db()
+    row = db.execute("SELECT * FROM requests WHERE id = ?", (req_id,)).fetchone()
+    if row is None or row["user_id"] != _current_user_id():
+        return jsonify({"error": "Request not found."}), 404
+    open_deliveries = db.execute(
+        "SELECT COUNT(*) FROM deliveries WHERE request_id = ? "
+        "AND status IN ('prioritized', 'dispatched', 'en_route')", (req_id,)).fetchone()[0]
+    if row["status"] not in ("requested", "prioritized", "partial") or open_deliveries:
+        return jsonify({"error": "A tanker is already assigned to this request, so it "
+                                 "can't be withdrawn here. Contact the water office.",
+                        "field": "status"}), 409
+    try:
+        db.execute("UPDATE requests SET status = 'cancelled', updated_at = datetime('now') "
+                   "WHERE id = ?", (req_id,))
+    except db.IntegrityError:
+        db.rollback()
+        return jsonify({"error": "This local database predates cancellations; delete "
+                                 "aqua.db and restart."}), 409
+    db.execute("INSERT INTO audit_log (request_id, event, detail) VALUES (?, 'cancelled', ?)",
+               (req_id, "Withdrawn by resident"))
+    db.commit()
+    return jsonify({"ok": True})

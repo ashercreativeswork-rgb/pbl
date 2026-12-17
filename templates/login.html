@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Sign in{% endblock %}
 
+{% block nav %}<a href="{{ url_for('auth.register') }}">Create account</a>{% endblock %}
+
 {% block content %}
-<div class="page" style="max-width: 440px;">
+<div class="auth">
   <div class="card">
-    <h1 class="page-title">Sign in</h1>
-    <p class="muted mb-4">Emergency water distribution for Mangaluru</p>
+    <h1>Sign in</h1>
+    <p class="muted mb-4">Residents, tanker drivers and water office staff all sign in here.</p>
 
     {% if config.SEED_DEMO_DATA %}
     <div class="alert alert-info">
@@ -35,11 +37,11 @@
       {% if error and not field %}
       <div class="alert alert-error">{{ error }}</div>
       {% endif %}
-      <button class="btn btn-primary" type="submit" style="width:100%;">Sign in</button>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
     </form>
 
     <p class="muted small mb-0" style="margin-top:16px;">
-      No account? <a href="{{ url_for('auth.register') }}">Register</a> — resident sign-up is open.
+      Need water and don't have an account? <a href="{{ url_for('auth.register') }}">Create one</a>.
     </p>
   </div>
 </div>

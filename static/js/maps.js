@@ -47,18 +47,32 @@
   }
 
   function priorityColor(score) {
-    if (score == null) return "#90a4ae";
-    if (score >= 15) return "#b71c1c";
-    if (score >= 10) return "#e65100";
-    if (score >= 6) return "#f9a825";
-    return "#2e7d32";
+    const l = level(score);
+    return ["#8a9ca9", "#2c7a52", "#e0a100", "#d9661f", "#c2362d"][l];
+  }
+
+  /* Priority band 0-4 shared by map markers and the tank gauge. */
+  function level(score) {
+    if (score == null) return 0;
+    if (score >= 15) return 4;
+    if (score >= 10) return 3;
+    if (score >= 6) return 2;
+    return 1;
+  }
+
+  /* Tank gauge: priority score drawn as a water level (full at 20). */
+  function gauge(score) {
+    if (score == null) return '<span class="muted">—</span>';
+    const fill = Math.max(6, Math.min(100, Math.round(score / 20 * 100)));
+    return '<span class="score"><span class="gauge lvl-' + level(score) + '" style="--fill:' + fill +
+      '%" aria-hidden="true"></span>' + esc(score) + '</span>';
   }
 
   function drawRoute(map, coords, opts) {
     if (!map || !coords || coords.length < 2) return null;
     const estimate = opts && opts.estimate;
     return L.polyline(coords, Object.assign({
-      color: "#1565c0", weight: 5, opacity: 0.8,
+      color: "#0a6e7a", weight: 5, opacity: 0.85,
       dashArray: estimate ? "8 8" : null,
     }, opts || {})).addTo(map);
   }
@@ -180,6 +194,16 @@
     return { start, stop, get active() { return watchId != null; } };
   }
 
-  window.AquaMaps = { createMap, depotMarker, tankerIcon, destIcon, priorityColor, drawRoute,
+  /* Stored times are UTC "YYYY-MM-DD HH:MM:SS"; show local, short. */
+  function when(value) {
+    if (!value) return "—";
+    const d = new Date(String(value).replace(" ", "T") + "Z");
+    if (Number.isNaN(d.getTime())) return esc(value);
+    const today = new Date().toDateString() === d.toDateString();
+    const time = d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+    return (today ? "Today" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" })) + ", " + time;
+  }
+
+  window.AquaMaps = { when, createMap, depotMarker, tankerIcon, destIcon, priorityColor, level, gauge, drawRoute,
     fit, navUrl, locationPicker, gpsSharer, getJSON, esc, available: hasLeaflet };
 })();

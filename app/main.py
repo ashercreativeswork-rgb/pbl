@@ -15,9 +15,8 @@ Error handlers: JSON `{error, field?}` for API/JSON clients on
 400/401/403/404/409, HTML fallback page (templates/error.html) for
 browser navigation.
 """
-from flask import Blueprint, g, jsonify, redirect, render_template, session
+from flask import Blueprint, jsonify, render_template
 
-from app import get_db
 from app.auth import wants_json
 
 main_bp = Blueprint("main", __name__)
@@ -29,25 +28,6 @@ ERROR_MESSAGES = {
     404: "The requested page was not found.",
     409: "Conflict — that resource already exists.",
 }
-
-
-@main_bp.route("/")
-def index():
-    """Root gate: sign-in redirect for anonymous visitors; role dispatch
-    for signed-in users; resident placeholder until W3 ships."""
-    if session.get("user_id") is None:
-        return redirect("/login")
-    role = session.get("role", "resident")
-    if role in ("operator", "admin"):
-        return redirect("/operator" if role == "operator" else "/admin")
-    # Resident: W3's dashboard will own "/" after its merge (create_app
-    # skips this blueprint then). Until then, don't dead-end on a 404.
-    locality = None
-    if g.get("user") is not None and g.user["locality_id"] is not None:
-        row = get_db().execute("SELECT name FROM localities WHERE id = ?",
-                               (g.user["locality_id"],)).fetchone()
-        locality = row["name"] if row else None
-    return render_template("home.html", locality=locality)
 
 
 def _custom_description(exc):

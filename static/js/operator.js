@@ -9,10 +9,10 @@
   "use strict";
 
   const STATUS_LABELS = {
-    prioritized: "Prioritized",
-    dispatched: "Dispatched",
-    en_route: "En route",
-    fulfilled: "Fulfilled",
+    prioritized: "Ready to go",
+    dispatched: "Left depot",
+    en_route: "On the way",
+    fulfilled: "Delivered",
   };
 
   let allDeliveries = [];
@@ -222,11 +222,11 @@
     return [
       {
         target: "dispatched",
-        label: "1. Mark Dispatched",
+        label: "Leave depot now",
         enabled: isPrioritized,
         primary: isPrioritized,
         hint: isPrioritized
-          ? "Ready: leave depot for delivery"
+          ? "Starts location sharing so the resident can follow you."
           : isDispatched
           ? "Completed"
           : isEnRoute
@@ -235,20 +235,20 @@
       },
       {
         target: "en_route",
-        label: "2. Mark En Route",
+        label: "I'm on the way",
         enabled: isDispatched,
         primary: isDispatched,
         hint: isPrioritized
           ? "Disabled: dispatch tanker first"
           : isDispatched
-          ? "Ready: tanker in transit"
+          ? "Tap once you're out of the depot and driving."
           : isEnRoute
           ? "Currently en route"
           : "Completed",
       },
       {
         target: "confirm_focus",
-        label: "3. Deliver & Confirm",
+        label: "Confirm delivery",
         enabled: isEnRoute || (isFulfilled && !confirmedBy),
         primary: isEnRoute,
         hint: isPrioritized
@@ -256,7 +256,7 @@
           : isDispatched
           ? "Disabled: mark en route before confirming"
           : isEnRoute
-          ? "Enter actual volume & recipient below"
+          ? "Enter the litres handed over and who received them."
           : confirmedBy
           ? "Confirmed & fulfilled"
           : "Record confirmation below",
@@ -267,10 +267,11 @@
   function renderDeliveryCard(d) {
     const partialBadge = d.partial
       ? `<span class="badge badge-yellow">Partial (${formatNumber(d.allocated_volume_l)} / ${formatNumber(d.planned_volume_l)} L)</span>`
-      : `<span class="badge badge-green">Full allocation</span>`;
+      : "";
 
     const controls = transitionControlModel(d.status, d.confirmed_by);
     const buttonsHtml = controls
+      .filter((btn) => btn.enabled)
       .map((btn) => {
         const cls = btn.primary ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
         const disabledAttr = btn.enabled ? "" : "disabled";
@@ -303,7 +304,7 @@
           </div>
           <div class="grid grid-2" style="gap:var(--space-3);">
             <div class="field mb-0">
-              <label for="actual-vol-${escapeHtml(d.id)}">Actual Volume Delivered (L) <span aria-hidden="true">*</span></label>
+              <label for="actual-vol-${escapeHtml(d.id)}">Litres handed over <span aria-hidden="true">*</span></label>
               <input class="input confirm-volume-input"
                      type="number"
                      id="actual-vol-${escapeHtml(d.id)}"
@@ -319,7 +320,7 @@
               <div class="field-error" id="err-actual-vol-${escapeHtml(d.id)}"></div>
             </div>
             <div class="field mb-0">
-              <label for="confirmed-by-${escapeHtml(d.id)}">Recipient Confirmation Name <span aria-hidden="true">*</span></label>
+              <label for="confirmed-by-${escapeHtml(d.id)}">Received by (name) <span aria-hidden="true">*</span></label>
               <input class="input confirm-name-input"
                      type="text"
                      id="confirmed-by-${escapeHtml(d.id)}"
@@ -348,7 +349,7 @@
           <div class="alert alert-success mt-0" style="margin-top:var(--space-3);margin-bottom:0;">
             Fulfilled: <strong>${formatNumber(d.actual_volume_l)} L</strong> delivered and confirmed by
             <strong>${escapeHtml(d.confirmed_by)}</strong>
-            ${d.delivered_at ? ` at ${escapeHtml(d.delivered_at)}` : ""}.
+            ${d.delivered_at ? ` at ${AquaMaps.when(d.delivered_at)}` : ""}.
           </div>
         `
         : "";
@@ -371,16 +372,16 @@
             <div class="v">${escapeHtml(d.tanker_reg)} (${formatNumber(d.capacity_l)} L)</div>
           </div>
           <div class="metric-box">
-            <div class="k">Allocated Quantity</div>
+            <div class="k">Litres to deliver</div>
             <div class="v">${formatNumber(d.allocated_volume_l)} L</div>
           </div>
           <div class="metric-box">
-            <div class="k">Planned Demand</div>
+            <div class="k">Household needs</div>
             <div class="v">${formatNumber(d.planned_volume_l)} L</div>
           </div>
           <div class="metric-box">
-            <div class="k">Recipient / Vulnerability</div>
-            <div class="v">${escapeHtml(d.recipient_name || "Resident")} · ${escapeHtml(d.vulnerability || "none")}</div>
+            <div class="k">Recipient</div>
+            <div class="v">${escapeHtml(d.recipient_name || "Resident")}${d.vulnerability && d.vulnerability !== "none" ? `<div class="small muted">${escapeHtml(d.vulnerability)}</div>` : ""}</div>
           </div>
         </div>
 

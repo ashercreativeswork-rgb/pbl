@@ -96,10 +96,10 @@ def algorithms():
 # ---------------------------------------------------------------------------
 VALID_REQUEST_STATUSES = frozenset(
     ("requested", "prioritized", "allocated", "dispatched",
-     "en_route", "fulfilled", "partial")
+     "en_route", "fulfilled", "partial", "cancelled")
 )
 VALID_DELIVERY_STATUSES = frozenset(
-    ("prioritized", "dispatched", "en_route", "fulfilled")
+    ("prioritized", "dispatched", "en_route", "fulfilled", "cancelled")
 )
 # Requests the allocator may pull (API.md §Admin auto-allocate step 1)
 ALLOCATABLE_STATUSES = ("requested", "prioritized", "partial")
@@ -469,7 +469,7 @@ def _remaining_demand(db, request_id, required_l, status):
         return required_l
     used = db.execute(
         "SELECT COALESCE(SUM(allocated_volume_l), 0) FROM deliveries "
-        "WHERE request_id = ?", (request_id,)).fetchone()[0]
+        "WHERE request_id = ? AND status != 'cancelled'", (request_id,)).fetchone()[0]
     return max(required_l - used, 0)
 
 
@@ -569,6 +569,14 @@ def _persist_allocations(matches):
         if req is None or tanker is None or allocated <= 0:
             continue                        # nothing to record
 
+        # Claim the tanker atomically: if another admin grabbed it a moment
+        # ago, the UPDATE matches no row and we skip this match.
+        claimed = db.execute(
+            "UPDATE tankers SET status = 'assigned' WHERE id = ? AND status = 'available'",
+            (tanker_id,))
+        if claimed.rowcount != 1:
+            continue
+
         rt = _route_for(tanker, req)
         route_km = rt["distance_km"]
         route_path = f"{tanker['reg_no']} -> {req['locality']}"
@@ -581,8 +589,6 @@ def _persist_allocations(matches):
              route_path, route_km, rt["duration_min"],
              json.dumps(rt["coords"]), rt["provider"]))
 
-        db.execute("UPDATE tankers SET status = 'assigned' WHERE id = ?",
-                   (tanker_id,))
         db.execute(
             "UPDATE requests SET status = ?, updated_at = datetime('now') "
             "WHERE id = ?",
@@ -710,9 +716,9 @@ def api_allocate():
 # CSV report export (API.md §Admin columns)
 # ---------------------------------------------------------------------------
 REPORT_COLUMNS = [
-    "request_id", "locality", "priority_score", "status", "tanker",
-    "planned_l", "allocated_l", "actual_l", "route_km", "assigned_at",
-    "delivered_at",
+    "request_id", "locality", "address", "lat", "lng", "priority_score",
+    "status", "tanker", "delivery_status", "planned_l", "allocated_l",
+    "actual_l", "route_km", "route_min", "assigned_at", "delivered_at",
 ]
 
 
@@ -739,10 +745,12 @@ def api_report():
 
     db = get_db()
     sql = ("SELECT r.id AS request_id, l.name AS locality, "
-           "r.priority_score, r.status AS request_status, "
-           "t.reg_no AS tanker, d.planned_volume_l, d.allocated_volume_l, "
-           "d.actual_volume_l, d.route_distance_km, d.assigned_at, "
-           "d.delivered_at "
+           "r.priority_score, r.status AS request_status, r.address, "
+           "COALESCE(r.lat, l.lat) AS lat, COALESCE(r.lng, l.lng) AS lng, "
+           "t.reg_no AS tanker, d.status AS delivery_status, "
+           "d.planned_volume_l, d.allocated_volume_l, "
+           "d.actual_volume_l, d.route_distance_km, d.route_duration_min, "
+           "d.assigned_at, d.delivered_at "
            "FROM requests r "
            "JOIN localities l ON l.id = r.locality_id "
            "LEFT JOIN deliveries d ON d.request_id = r.id "
@@ -765,13 +773,18 @@ def api_report():
         writer.writerow([
             row["request_id"],
             row["locality"],
+            row["address"] or "",
+            "" if row["lat"] is None else row["lat"],
+            "" if row["lng"] is None else row["lng"],
             "" if row["priority_score"] is None else row["priority_score"],
             row["request_status"],
             row["tanker"] or "",
+            row["delivery_status"] or "",
             row["planned_volume_l"] or "",
             row["allocated_volume_l"] or "",
             row["actual_volume_l"] or "",
             row["route_distance_km"] or "",
+            row["route_duration_min"] or "",
             row["assigned_at"] or "",
             row["delivered_at"] or "",
         ])
@@ -1005,3 +1018,48 @@ def api_history():
             "route_distance_km", "assigned_at", "delivered_at", "confirmed_by")
     return jsonify({"deliveries": [{k: r.get(k) for k in keep} for r in rows],
                     "count": len(rows)})
+
+
+
+@admin_bp.route("/api/admin/deliveries/<int:delivery_id>/cancel", methods=["POST"])
+@login_required
+@role_required("admin")
+def api_delivery_cancel(delivery_id):
+    """Cancel an unfinished delivery (breakdown, wrong tanker...).
+
+    Frees the tanker and puts the request back on the board so it can be
+    allocated again. Body: {reason}.
+    """
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get("reason") or "").strip()[:200]
+    if len(reason) < 3:
+        return _err("give a short reason (3+ characters)", "reason")
+    db = get_db()
+    row = db.execute("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
+    if row is None:
+        return _err("delivery not found", code=404)
+    if row["status"] not in ("prioritized", "dispatched", "en_route"):
+        return _err(f"only unfinished deliveries can be cancelled (status: {row['status']})",
+                    "status", 409)
+    try:
+        db.execute("UPDATE deliveries SET status = 'cancelled', cancel_reason = ? WHERE id = ?",
+                   (reason, delivery_id))
+    except db.IntegrityError:
+        db.rollback()
+        return _err("this local database predates cancellations; delete aqua.db and "
+                    "restart to recreate it", code=409)
+    db.execute("UPDATE tankers SET status = 'available' WHERE id = ?", (row["tanker_id"],))
+    other = db.execute(
+        "SELECT COALESCE(SUM(allocated_volume_l), 0) FROM deliveries "
+        "WHERE request_id = ? AND status != 'cancelled'", (row["request_id"],)).fetchone()[0]
+    db.execute("UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?",
+               ("partial" if other else "prioritized", row["request_id"]))
+    db.execute("INSERT INTO audit_log (request_id, delivery_id, event, detail) "
+               "VALUES (?, ?, 'cancelled', ?)",
+               (row["request_id"], delivery_id, f"Delivery cancelled: {reason}"))
+    db.commit()
+    notify.notify_request_owner(
+        db, row["request_id"],
+        f"your tanker delivery was cancelled ({reason}). Your request is back in the "
+        "queue and will be reassigned.")
+    return jsonify({"ok": True})

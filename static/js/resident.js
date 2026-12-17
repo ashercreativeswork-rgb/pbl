@@ -17,22 +17,24 @@
   ]);
 
   const TRACKER_STEPS = [
-    { key: "requested", label: "Requested" },
-    { key: "prioritized", label: "Prioritized" },
-    { key: "dispatched", label: "Dispatched" },
-    { key: "en_route", label: "En route" },
-    { key: "fulfilled", label: "Fulfilled" },
+    { key: "requested", label: "Received" },
+    { key: "prioritized", label: "In the queue" },
+    { key: "allocated", label: "Tanker assigned" },
+    { key: "en_route", label: "On the way" },
+    { key: "fulfilled", label: "Delivered" },
   ];
 
   const STATUS_LABELS = {
-    requested: "Requested",
-    prioritized: "Prioritized",
-    allocated: "Allocated",
-    partial: "Partial",
-    dispatched: "Dispatched",
-    en_route: "En route",
-    fulfilled: "Fulfilled",
+    requested: "Received",
+    prioritized: "In the queue",
+    allocated: "Tanker assigned",
+    partial: "Partly covered",
+    dispatched: "Tanker left",
+    en_route: "On the way",
+    fulfilled: "Delivered",
+    cancelled: "Withdrawn",
   };
+  const CLOSED = ["fulfilled", "cancelled"];
 
   let allRequests = [];
   let currentFilter = "all";
@@ -56,7 +58,6 @@
   }
 
   function statusPillClass(status) {
-    if (status === "allocated") return "status-prioritized";
     return `status-${status || "requested"}`;
   }
 
@@ -192,11 +193,11 @@
       case "requested":
         return [0, false];
       case "prioritized":
-      case "allocated":
       case "partial":
         return [1, false];
-      case "dispatched":
+      case "allocated":
         return [2, false];
+      case "dispatched":
       case "en_route":
         return [3, false];
       case "fulfilled":
@@ -227,42 +228,14 @@
     return `<div class="tracker" aria-label="Request progress">${items.join("")}</div>`;
   }
 
-  function renderRouteHtml(routePath, distanceKm) {
-    const nodes = String(routePath || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (!nodes.length) {
-      return `<p class="muted mb-0">Simulated route path not assigned yet.</p>`;
-    }
-
-    const chips = nodes
-      .map((node) => `<span class="route-node">${escapeHtml(node)}</span>`)
-      .join(`<span class="route-arrow" aria-hidden="true">→</span>`);
-
-    const distText =
-      distanceKm !== null && distanceKm !== undefined
-        ? ` · <strong>${escapeHtml(distanceKm)} km</strong> (simulated road network)`
-        : " (simulated road network)";
-
-    return `
-      <div class="route-steps">${chips}</div>
-      <div class="muted small" style="margin-top:6px;">
-        Depot to ward path${distText} — simulated data, not live GPS.
-      </div>
-    `;
-  }
-
-  // ---------- Rendering ----------
   function renderStats() {
     const total = allRequests.length;
-    const active = allRequests.filter((r) => r.status !== "fulfilled");
-    const fulfilled = total - active.length;
+    const active = allRequests.filter((r) => !CLOSED.includes(r.status));
+    const fulfilled = allRequests.filter((r) => r.status === "fulfilled").length;
     const ranks = active
       .map((r) => r.rank)
       .filter((rank) => typeof rank === "number" && rank > 0);
-    const bestRank = ranks.length ? `#${Math.min(...ranks)}` : "—";
+    const bestRank = ranks.length ? `#${Math.min(...ranks)}` : "None";
 
     $("stat-total").textContent = String(total);
     $("stat-active").textContent = String(active.length);
@@ -271,7 +244,7 @@
   }
 
   function renderActiveList() {
-    const active = allRequests.filter((r) => r.status !== "fulfilled");
+    const active = allRequests.filter((r) => !CLOSED.includes(r.status));
     const container = $("active-list");
     if (!active.length) {
       container.innerHTML = "";
@@ -283,37 +256,35 @@
       .map((req) => {
         const selectedCls = req.id === selectedRequestId ? " is-selected" : "";
         const rankBadge = req.rank
-          ? `<span class="badge badge-blue">Rank #${escapeHtml(req.rank)}</span>`
-          : `<span class="badge">Unranked</span>`;
-        const scoreBadge =
-          req.priority_score !== null && req.priority_score !== undefined
-            ? `<span class="badge badge-yellow">Score ${escapeHtml(req.priority_score)}</span>`
-            : "";
+          ? `<span class="badge badge-blue">#${escapeHtml(req.rank)} in the city queue</span>`
+          : "";
+        const scoreBadge = req.priority_score != null && window.AquaMaps
+          ? `<span title="Urgency score">${AquaMaps.gauge(Number(req.priority_score).toFixed(1))}</span>`
+          : "";
+        const canWithdraw = ["requested", "prioritized"].includes(req.status);
 
         return `
           <article class="req-item${selectedCls}" data-request-id="${escapeHtml(req.id)}">
             <div class="req-meta">
               <div class="row" style="gap:var(--space-2);">
-                <strong>Request #${escapeHtml(req.id)}</strong>
-                <span class="badge">${escapeHtml(req.locality)}</span>
-                ${rankBadge}
                 ${scoreBadge}
+                <strong>${escapeHtml(req.address || req.locality)}</strong>
+                ${rankBadge}
               </div>
               <span class="status-pill ${statusPillClass(req.status)}">${escapeHtml(statusLabel(req.status))}</span>
             </div>
 
             <div class="muted small mb-3">
-              Required: <strong>${formatNumber(req.required_volume_l)} L</strong> ·
-              Household: ${escapeHtml(req.household_size)} ·
-              Days without water: ${escapeHtml(req.days_without_supply)} ·
-              Vulnerability: ${escapeHtml(req.vulnerability)}
+              Request #${escapeHtml(req.id)}, ${escapeHtml(req.locality)}. Needs <strong>${formatNumber(req.required_volume_l)} L</strong>
+              for ${escapeHtml(req.household_size)} people, ${escapeHtml(req.days_without_supply)} days without water.
             </div>
 
             ${renderTrackerHtml(req.status)}
 
             <div class="row" style="justify-content:flex-end;margin-top:var(--space-3);">
+              ${canWithdraw ? `<button type="button" class="btn btn-ghost btn-sm withdraw-btn" data-id="${escapeHtml(req.id)}">Withdraw</button>` : ""}
               <button type="button" class="btn btn-secondary btn-sm view-detail-btn" data-id="${escapeHtml(req.id)}">
-                View Details &amp; Route
+                Track on map
               </button>
             </div>
           </article>
@@ -325,6 +296,17 @@
       btn.addEventListener("click", () => {
         const id = Number.parseInt(btn.dataset.id, 10);
         if (id) loadRequestDetail(id, true);
+      });
+    });
+    container.querySelectorAll(".withdraw-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!window.confirm("Withdraw this request? Use this if you no longer need water.")) return;
+        btn.disabled = true;
+        try {
+          await AquaMaps.getJSON(`/api/requests/${btn.dataset.id}/cancel`, { method: "POST", body: "{}" });
+          showFormAlert(`Request #${btn.dataset.id} withdrawn.`, "success");
+          await loadMyRequests();
+        } catch (e) { showFormAlert(e.message, "error"); btn.disabled = false; }
       });
     });
 
@@ -361,7 +343,7 @@
             <td class="mono">${escapeHtml(scoreText)}</td>
             <td>${escapeHtml(rankText)}</td>
             <td><span class="status-pill ${statusPillClass(req.status)}">${escapeHtml(statusLabel(req.status))}</span></td>
-            <td class="muted small">${escapeHtml(req.created_at)}</td>
+            <td class="muted small">${AquaMaps.when(req.created_at)}</td>
             <td>
               <button type="button" class="btn btn-secondary btn-sm history-detail-btn" data-id="${escapeHtml(req.id)}">
                 Details
@@ -392,13 +374,13 @@
           .map((d) => {
             const partialBadge = d.partial
               ? `<span class="badge badge-yellow">Partial (${formatNumber(d.allocated_volume_l)} / ${formatNumber(d.planned_volume_l)} L)</span>`
-              : `<span class="badge badge-green">Full allocation</span>`;
+              : "";
 
             const confirmedBlock = d.confirmed_by
               ? `<div class="alert alert-success mt-0" style="margin-top:var(--space-3);margin-bottom:0;">
                    Delivered <strong>${formatNumber(d.actual_volume_l)} L</strong> ·
                    Confirmed by <strong>${escapeHtml(d.confirmed_by)}</strong>
-                   ${d.delivered_at ? ` at ${escapeHtml(d.delivered_at)}` : ""}
+                   ${d.delivered_at ? ` at ${AquaMaps.when(d.delivered_at)}` : ""}
                  </div>`
               : "";
 
@@ -410,7 +392,7 @@
                     <span class="badge badge-blue">Tanker ${escapeHtml(d.tanker_reg)} (${formatNumber(d.capacity_l)} L)</span>
                     ${partialBadge}
                   </div>
-                  <span class="status-pill ${statusPillClass(d.status)}">${escapeHtml(statusLabel(d.status))}</span>
+                  <span class="status-pill ${statusPillClass(d.status)}">${escapeHtml((d.status === "prioritized" ? "Ready to go" : statusLabel(d.status)))}</span>
                 </div>
                 <div class="muted small">
                   Allocated: <strong>${formatNumber(d.allocated_volume_l)} L</strong> ·
@@ -424,7 +406,7 @@
           })
           .join("")
       : `<div class="alert alert-info mb-0">
-           No tanker assigned yet. Your request is ranked in the priority heap awaiting municipal allocation.
+           No tanker yet. You're in the city queue, and your place improves the longer you wait.
          </div>`;
 
     $("detail-content").innerHTML = `
@@ -436,7 +418,7 @@
         <span class="status-pill ${statusPillClass(req.status)}">${escapeHtml(statusLabel(req.status))}</span>
       </div>
 
-      <div class="mb-4">${renderTrackerHtml(req.status)}</div>
+      <div class="mb-4">${req.status === "cancelled" ? '<div class="alert alert-info mb-0">You withdrew this request.</div>' : renderTrackerHtml(req.status)}</div>
 
       <div class="detail-grid">
         <div class="detail-kv">
@@ -468,8 +450,8 @@
       <h3 style="font-size:15px;margin-bottom:var(--space-2);">Live map</h3>
       <div class="row mb-2" id="track-status" aria-live="polite"></div>
       <div id="track-map" class="map"></div>
-      <div class="map-legend"><span><i style="background:#c62828"></i>Your delivery point</span>
-        <span><i style="background:#00897b"></i>Tanker (live)</span><span><i style="background:#1565c0"></i>Planned route</span></div>
+      <div class="map-legend"><span><i style="background:#c2362d"></i>Your delivery point</span>
+        <span><i style="background:#f5b400;outline:2px solid #0b2538"></i>Tanker, live</span><span><i style="background:#0a6e7a"></i>Planned route</span></div>
 
       <h3 style="font-size:15px;margin:var(--space-4) 0 var(--space-2);">Assigned deliveries</h3>
       ${deliveryHtml}
