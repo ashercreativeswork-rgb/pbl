@@ -3,6 +3,15 @@ name = "aquapriority"
 version = "2.0.0"
 description = "Emergency water tanker dispatch: prioritisation, allocation, live routing."
 requires-python = ">=3.12"
+# Vercel installs from this list (it reads pyproject.toml before
+# requirements.txt). Keep the two files in sync.
+dependencies = [
+    "flask>=3.0,<4",
+    "pyjwt>=2.8,<3",
+    "requests>=2.31,<3",
+    "psycopg[binary]>=3.1,<4",
+    "python-dotenv>=1.0,<2",
+]
 
 [tool.vercel]
 # app/main.py would otherwise be auto-detected; point Vercel at the factory.
