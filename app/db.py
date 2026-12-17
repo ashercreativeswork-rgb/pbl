@@ -181,7 +181,8 @@ class Database:
         if self.is_postgres:
             rows = self.execute(
                 "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name = ?", (table,)).fetchall()
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                (table,)).fetchall()
             return {r[0] for r in rows}
         return {r[1] for r in self.execute(f"PRAGMA table_info({table})").fetchall()}
 

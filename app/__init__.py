@@ -79,16 +79,29 @@ def close_db(e=None):
             db.close()
 
 
+_PG_INIT_LOCK = 727274  # arbitrary app-wide advisory-lock id
+
+
 def init_db(db: Database) -> None:
     """Apply schema.sql and add any columns introduced since (idempotent)."""
     db.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    columns: dict[str, set[str]] = {}
     for table, column, sql_type in _ADDED_COLUMNS:
-        if column not in db.columns(table):
+        if table not in columns:
+            columns[table] = db.columns(table)          # one query per table
+        if column not in columns[table]:
             if db.is_postgres:
                 sql_type = sql_type.replace("REAL", "DOUBLE PRECISION")
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
+            columns[table].add(column)
     if db.is_postgres:
         for table, values in _STATUS_CHECKS.items():
+            row = db.execute(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conname = ? AND conrelid = to_regclass(?)",
+                (f"{table}_status_check", table)).fetchone()
+            if row is not None and all(f"'{v}'" in row[0] for v in values):
+                continue                                  # already up to date
             allowed = ", ".join(f"'{v}'" for v in values)
             db.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_status_check")
             db.execute(f"ALTER TABLE {table} ADD CONSTRAINT {table}_status_check "
@@ -97,7 +110,12 @@ def init_db(db: Database) -> None:
 
 
 def ensure_initialised(app) -> None:
-    """Schema + seed once per process per database (cheap on warm starts)."""
+    """Schema + seed once per process per database (cheap on warm starts).
+
+    On Postgres a session advisory lock serialises this across server
+    instances, so simultaneous cold starts on Vercel can't race each other
+    creating tables or the first admin account.
+    """
     key = app.config.get("DATABASE_URL") or app.config["DATABASE"]
     if key in _initialised:
         return
@@ -106,10 +124,18 @@ def ensure_initialised(app) -> None:
             return
         db = _open_db(app)
         try:
-            init_db(db)
-            from app.core.seed import seed_db
+            if db.is_postgres:
+                db.execute("SELECT pg_advisory_lock(?)", (_PG_INIT_LOCK,))
+            try:
+                init_db(db)
+                from app.core.seed import seed_db
 
-            seed_db(db, app.config)
+                seed_db(db, app.config)
+            finally:
+                if db.is_postgres:
+                    db.rollback()  # leave no open transaction before unlocking
+                    db.execute("SELECT pg_advisory_unlock(?)", (_PG_INIT_LOCK,))
+                    db.commit()
         finally:
             db.close()
         _initialised.add(key)
@@ -173,6 +199,10 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.before_request
     def _init_once():
+        # Static files and health probes never touch the database.
+        from flask import request
+        if request.endpoint in ("static", "auth.healthz"):
+            return
         ensure_initialised(app)
 
     @app.context_processor

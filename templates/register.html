@@ -107,7 +107,7 @@
       headers: { "Content-Type": "application/json", "Accept": "application/json" },
       body: JSON.stringify(payload)
     }).then(function (res) {
-      if (res.ok) { window.location.href = "{{ url_for('auth.login') }}"; return null; }
+      if (res.ok) { window.location.href = "/"; return null; }
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (data.field) showError(data.field, data.error || "Invalid value.");
         else showFormError(data.error || "Registration failed (" + res.status + ").");

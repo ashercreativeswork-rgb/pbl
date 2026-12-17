@@ -172,7 +172,8 @@ def tracking(req_id):
     rows = db.execute(
         "SELECT d.*, t.reg_no AS tanker_reg, t.driver_name, t.current_lat, t.current_lng, "
         "t.location_updated_at FROM deliveries d JOIN tankers t ON t.id = d.tanker_id "
-        "WHERE d.request_id = ? ORDER BY d.id", (req_id,)).fetchall()
+        "WHERE d.request_id = ? AND d.status != 'cancelled' ORDER BY d.id",
+        (req_id,)).fetchall()
     out = []
     for d in rows:
         live = None

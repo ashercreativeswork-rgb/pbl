@@ -299,7 +299,7 @@
               data-allocated="${escapeHtml(d.allocated_volume_l)}"
               novalidate>
           <div class="row" style="justify-content:space-between;margin-bottom:var(--space-3);">
-            <strong style="font-size:14px;">Confirm Delivery &amp; Record Volume</strong>
+            <strong style="font-size:14px;">What you handed over</strong>
             <span class="muted small">Max allocated: ${formatNumber(d.allocated_volume_l)} L</span>
           </div>
           <div class="grid grid-2" style="gap:var(--space-3);">
@@ -336,7 +336,7 @@
           </div>
           <div class="row" style="justify-content:flex-end;margin-top:var(--space-3);">
             <button type="submit" class="btn btn-primary btn-sm confirm-submit-btn">
-              Confirm Fulfilled Delivery
+              Save and close job
             </button>
           </div>
         </form>

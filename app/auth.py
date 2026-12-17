@@ -280,6 +280,11 @@ def register():
         return error("Username already taken.", "username", 409)
 
     flash(f"Account created — welcome, {full_name.split()[0]}! Sign in to continue.", "success")
+    # Sign the new resident in straight away (no second password entry).
+    session.clear()
+    session.permanent = True
+    session["user_id"] = new_id
+    session["role"] = role
     return jsonify({
         "message": "Account created.",
         "user": {

@@ -392,7 +392,7 @@
                     <span class="badge badge-blue">Tanker ${escapeHtml(d.tanker_reg)} (${formatNumber(d.capacity_l)} L)</span>
                     ${partialBadge}
                   </div>
-                  <span class="status-pill ${statusPillClass(d.status)}">${escapeHtml((d.status === "prioritized" ? "Ready to go" : statusLabel(d.status)))}</span>
+                  <span class="status-pill ${statusPillClass(d.status)}">${escapeHtml((d.status === "prioritized" ? "Ready to go" : d.status === "cancelled" ? "Cancelled" : statusLabel(d.status)))}</span>
                 </div>
                 <div class="muted small">
                   Allocated: <strong>${formatNumber(d.allocated_volume_l)} L</strong> ·
@@ -413,7 +413,7 @@
       <div class="req-meta">
         <div class="row" style="gap:var(--space-2);">
           <strong>Request #${escapeHtml(req.id)} · ${escapeHtml(req.locality)}</strong>
-          ${rank ? `<span class="badge badge-blue">Priority Rank #${escapeHtml(rank)}</span>` : ""}
+          ${rank ? `<span class="badge badge-blue">Queue place #${escapeHtml(rank)}</span>` : ""}
         </div>
         <span class="status-pill ${statusPillClass(req.status)}">${escapeHtml(statusLabel(req.status))}</span>
       </div>
@@ -422,27 +422,27 @@
 
       <div class="detail-grid">
         <div class="detail-kv">
-          <div class="k">Priority Score</div>
+          <div class="k">Priority score</div>
           <div class="v">${req.priority_score !== null ? escapeHtml(req.priority_score) : "Pending"}</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Priority Rank</div>
-          <div class="v">${rank ? `#${escapeHtml(rank)}` : "Completed"}</div>
+          <div class="k">Queue place</div>
+          <div class="v">${rank ? `#${escapeHtml(rank)}` : req.status === "cancelled" ? "Withdrawn" : ["fulfilled", "delivered"].includes(req.status) ? "Delivered" : "—"}</div>
         </div>
         <div class="detail-kv">
           <div class="k">Severity (0–10)</div>
           <div class="v">${escapeHtml(req.severity)}</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Required Volume</div>
+          <div class="k">Water needed</div>
           <div class="v">${formatNumber(req.required_volume_l)} L</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Storage Remaining</div>
+          <div class="k">Storage left</div>
           <div class="v">${formatNumber(req.storage_remaining_l)} L</div>
         </div>
         <div class="detail-kv">
-          <div class="k">Ward Population</div>
+          <div class="k">Ward population</div>
           <div class="v">${formatNumber(req.population_served)}</div>
         </div>
       </div>

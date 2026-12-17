@@ -285,7 +285,7 @@ async function loadFleet() {
     $("fleet-body").innerHTML = rows.map((t) => `
       <tr>
         <td class="mono">${esc(t.reg_no)}${t.driver_name ? `<div class="small muted">${esc(t.driver_name)}</div>` : ""}</td>
-        <td>${litres(t.capacity_l)}</td>
+        <td class="nowrap">${litres(t.capacity_l)}</td>
         <td>
           <select class="input fleet-operator" data-id="${t.id}" aria-label="Operator for ${esc(t.reg_no)}">
             ${opOptions(t.operator_id)}
@@ -758,7 +758,8 @@ function fillMoveTargets() {
     `<optgroup label="Tanker bases">` + mapData.tankers.map((t) =>
       `<option value="tanker:${t.id}">${esc(t.reg_no)}</option>`).join("") + `</optgroup>`;
   sel.value = keep;
-  $("move-hint").textContent = sel.value ? "Now click the correct spot on the map." : "";
+  // Keep a "Location saved." / error message; only prompt while a target is picked.
+  if (sel.value) $("move-hint").textContent = "Now click the correct spot on the map.";
 }
 
 async function onMapClickMove(e) {
